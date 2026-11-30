@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -314,6 +315,22 @@ def _shared_outage_recovered(label: str, t: float,
     return False
 
 
+_MAINTENANCE_CODE_RE = re.compile(r"""["']code["']\s*:\s*["']maintenance["']""")
+
+
+def _sync_failure_is_maintenance(sh: dict) -> bool:
+    """sync 실패가 전부 토스 정기점검(500 code=maintenance) 때문인가.
+
+    점검은 토스가 예고하고 끝나면 스스로 복구된다 — 봇은 마지막 성공 스냅샷으로
+    계속 돌고, 사람이 할 일이 없으니 경보하지 않는다. 실패 사유가 하나라도
+    점검이 아니면(네트워크·인증·파싱 등) 기존대로 경보한다.
+    """
+    errors = sh.get("errors") or {}
+    if not errors:
+        return False
+    return all(_MAINTENANCE_CODE_RE.search(str(v or "")) for v in errors.values())
+
+
 def _trading_health_reasons(th: dict | None) -> list[str]:
     """장 개폐와 무관한 거래 건강도 경보."""
     if not th:
@@ -325,7 +342,8 @@ def _trading_health_reasons(th: dict | None) -> list[str]:
     if paused:
         out.append(f"시장 pause 활성({'+'.join(paused)}) — 해당 시장 BUY 차단")
     sh = th.get("sync_health") or {}
-    if sh.get("cash_ok") is False or sh.get("holdings_ok") is False:
+    if ((sh.get("cash_ok") is False or sh.get("holdings_ok") is False)
+            and not _sync_failure_is_maintenance(sh)):
         failed = ",".join(sh.get("failed_markets") or []) or "?"
         out.append(f"실계좌 sync 불량(failed={failed})")
     unk = th.get("unknown_symbols") or []
