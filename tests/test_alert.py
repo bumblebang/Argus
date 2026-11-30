@@ -196,3 +196,38 @@ def test_ops_card_html_renders():
     assert "예산" in html
     assert "주간" in html
     assert "출력 1.5K" in html
+
+
+# ── sync 불량: 토스 정기점검(code=maintenance)이면 경보 억제 ──
+_MAINT = ('Toss API error 500: {"error":{"requestId":"","code":"maintenance",'
+          '"message":"점검 중입니다. 잠시 후 다시 시도해 주세요."}}')
+
+
+def _th(errors, *, cash_ok=False, holdings_ok=False, failed=("KR", "US")):
+    return {"sync_health": {"cash_ok": cash_ok, "holdings_ok": holdings_ok,
+                            "failed_markets": list(failed), "errors": errors}}
+
+
+def test_sync_maintenance_only_is_silent():
+    th = _th({"KR": _MAINT, "US": _MAINT, "holdings": _MAINT})
+    assert ac._trading_health_reasons(th) == []
+
+
+def test_sync_maintenance_dict_repr_is_silent():
+    err = "Toss API error 500: {'error': {'code': 'maintenance'}}"
+    assert ac._trading_health_reasons(_th({"KR": err}, failed=("KR",))) == []
+
+
+def test_sync_mixed_maintenance_and_other_still_alerts():
+    th = _th({"KR": _MAINT, "holdings": "ConnectionError: timed out"})
+    assert any("sync 불량" in r for r in ac._trading_health_reasons(th))
+
+
+def test_sync_failure_without_errors_still_alerts():
+    assert any("sync 불량" in r for r in ac._trading_health_reasons(_th({})))
+
+
+def test_sync_non_maintenance_500_still_alerts():
+    err = 'Toss API error 500: {"error":{"code":"internal-error"}}'
+    assert any("sync 불량" in r
+               for r in ac._trading_health_reasons(_th({"KR": err})))
