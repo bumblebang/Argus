@@ -167,3 +167,48 @@ def test_bare_claude_PATH없으면_앱설치_탐색(tmp_path, monkeypatch):
 def test_bare_claude_PATH에_있으면_그대로(monkeypatch):
     monkeypatch.setattr(L.shutil, "which", lambda c: "/usr/bin/claude")
     assert L.resolve_claude_command("claude") == "claude"
+
+
+# ── 재로그인 뒤 지난 에러 오탐 방지(#110 배포 직후 사고) ─────────
+
+_OK = {"loggedIn": True, "authMethod": "claude.ai", "loginExpiresAt": "2026-12-30T21:47:09.913Z"}
+
+
+def test_조회가_에러보다_나중이고_정상이면_만료아님():
+    assert ac.auth_expired_decision(mode="ok", status=_OK, status_expired=False,
+                                    status_fetched_at=NOW, error_ts=[NOW - 2000, None]) is False
+
+
+def test_에러가_조회보다_나중이면_만료():
+    assert ac.auth_expired_decision(mode="ok", status=_OK, status_expired=False,
+                                    status_fetched_at=NOW - 3000, error_ts=[None, NOW - 60]) is True
+
+
+def test_조회실패면_에러만으로_만료():
+    assert ac.auth_expired_decision(mode="ok", status=None, status_expired=False,
+                                    status_fetched_at=None, error_ts=[NOW - 60, None]) is True
+
+
+def test_에러없으면_정상():
+    assert ac.auth_expired_decision(mode="ok", status=_OK, status_expired=False,
+                                    status_fetched_at=NOW, error_ts=[None, None]) is False
+
+
+def test_뇌모드_auth_needed_나_status_만료는_항상_만료():
+    assert ac.auth_expired_decision(mode="auth_needed", status=_OK, status_expired=False,
+                                    status_fetched_at=NOW, error_ts=[None]) is True
+    assert ac.auth_expired_decision(mode="ok", status=_OK, status_expired=True,
+                                    status_fetched_at=NOW, error_ts=[None]) is True
+
+
+def test_뇌에러_시각_반환(tmp_path, monkeypatch):
+    import sqlite3
+    db = tmp_path / "bot.db"
+    con = sqlite3.connect(db)
+    con.execute("create table events(ts real, kind text, symbol text, payload text)")
+    con.execute("insert into events values(?,?,?,?)", (NOW - 100, "error", None,
+                json.dumps({"where": "brain", "err": "claude CLI 오류(rc=1): " + STDOUT_233})))
+    con.commit(); con.close()
+    monkeypatch.setattr(ac, "DB", db)
+    assert ac._auth_error_last_ts(NOW) == NOW - 100
+    assert ac._auth_expired_recent(NOW) is True

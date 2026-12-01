@@ -394,19 +394,24 @@ def _load_brain_mode() -> dict:
 
 def _auth_expired_recent(now: float, window: float = 3600.0) -> bool:
     """mode 파일 없을 때 DB 인증 에러 폴백. 세션 한도는 False."""
+    return _auth_error_last_ts(now, window) is not None
+
+
+def _auth_error_last_ts(now: float, window: float = 3600.0) -> float | None:
+    """창 안 가장 최근 뇌 인증 에러 시각(없으면 None). 세션 한도는 제외."""
     if not DB.exists():
-        return False
+        return None
     con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=2.0)
     try:
         rows = con.execute(
-            "select payload from events where kind='error' and ts>? "
+            "select ts, payload from events where kind='error' and ts>? "
             "and payload like '%\"where\": \"brain\"%' order by ts desc limit 5",
             (now - window,)).fetchall()
     except sqlite3.Error:
-        return False
+        return None
     finally:
         con.close()
-    for (payload,) in rows:
+    for ts, payload in rows:
         low = (payload or "").lower()
         if any(m in low for m in _AUTH_MARKERS):
             # 한도 메시지는 제외
@@ -414,8 +419,25 @@ def _auth_expired_recent(now: float, window: float = 3600.0) -> bool:
                 continue
             if "session limit" in low or "weekly limit" in low:
                 continue
-            return True
-    return False
+            return float(ts)
+    return None
+
+
+def auth_expired_decision(*, mode: str, status: dict | None, status_expired: bool,
+                          status_fetched_at: float | None,
+                          error_ts: list[float | None]) -> bool:
+    """인증 만료 판정(순수). 최근 인증 에러(뇌 이벤트·공유 덤프)는 재로그인 뒤에도 최대 1시간
+    남는다 → 그보다 **나중에** 조회한 auth status 가 정상이면 지난 에러로 보고 무시한다.
+    (2026-12-01 #110 배포 직후 재로그인 상태에서 09:00 뇌 에러로 '인증 만료' 오탐.)
+    에러가 조회보다 나중이면(서버 측 폐기 등 로컬 status 가 모르는 만료) 그대로 만료로 본다."""
+    if mode == "auth_needed" or status_expired:
+        return True
+    errs = [t for t in error_ts if t is not None]
+    if not errs:
+        return False
+    if status and status_fetched_at is not None and status_fetched_at > max(errs):
+        return False
+    return True
 
 
 CLI_ERROR_DUMP = ROOT / "data" / "claude_cli_error.json"
@@ -765,19 +787,15 @@ def main() -> int:
     auth_status = _claude_auth_status(now)
     expiry_reasons, auth_status_expired = auth_expiry_reasons(
         auth_status, now, token_expires=os.getenv(TOKEN_EXPIRES_ENV))
-    dump_ts = _cli_auth_dump_recent(now)
-    # 덤프는 재로그인 뒤에도 최대 1시간 남는다 → 그 뒤에 조회한 auth status 가 멀쩡하면 무시.
-    status_fresh_ok = False
-    if auth_status and not auth_status_expired and dump_ts is not None:
-        try:
-            fetched = float(json.loads(AUTH_STATUS_CACHE.read_text(encoding="utf-8"))
-                            .get("fetched_at") or 0)
-            status_fresh_ok = fetched > dump_ts
-        except (OSError, ValueError, TypeError):
-            status_fresh_ok = False
-    auth_expired = ((mode == "auth_needed") or _auth_expired_recent(now)
-                    or auth_status_expired
-                    or (dump_ts is not None and not status_fresh_ok))
+    try:
+        fetched_at: float | None = float(json.loads(
+            AUTH_STATUS_CACHE.read_text(encoding="utf-8")).get("fetched_at") or 0) or None
+    except (OSError, ValueError, TypeError, AttributeError):
+        fetched_at = None
+    auth_expired = auth_expired_decision(
+        mode=mode, status=auth_status, status_expired=auth_status_expired,
+        status_fetched_at=fetched_at,
+        error_ts=[_auth_error_last_ts(now), _cli_auth_dump_recent(now)])
     inbox, max_age = _bridge_inbox_and_max_age()
     armed = is_bridge_armed(inbox, max_age_sec=max_age, now=now)
     from src.ops_budget import budget_gauge, format_budget_push_line
