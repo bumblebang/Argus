@@ -26,11 +26,13 @@ echo ============================================================
 echo  봇이 실제로 사용하는 claude:
 echo    %CEXE%
 echo.
-echo  화면이 뜨면  /login  입력 후 "Claude 구독으로 로그인"(API 키 아님) 선택.
-echo  로그인이 끝나면  /exit  로 빠져나오세요.
+echo  브라우저가 열리면 Claude 구독 계정으로 로그인(API 키 아님).
+echo  로그인은 약 30일 뒤 만료됩니다 - 1년짜리로 바꾸려면 claude_setup_token.bat
 echo ============================================================
 echo.
-"%CEXE%"
+"%CEXE%" auth login
+REM 경보의 auth status 캐시를 지워 다음 alert_check 가 새 만료일을 바로 읽게 한다.
+if exist "data\claude_auth_status.json" del /q "data\claude_auth_status.json"
 
 echo.
 echo ------------------------------------------------------------

@@ -3,9 +3,16 @@ import json
 import subprocess
 from types import SimpleNamespace
 
+import pytest
 from pydantic import BaseModel
 
 from src.agents import llm as L
+
+
+@pytest.fixture(autouse=True)
+def _bare_claude_stays_bare(monkeypatch):
+    """PATH 에 없는 bare 'claude' 는 앱 내장 CLI 로 해석된다 — 인자 검증 테스트는 PC 무관하게 'claude' 유지."""
+    monkeypatch.setattr(L.shutil, "which", lambda c: c)
 
 
 class _Out(BaseModel):

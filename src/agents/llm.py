@@ -20,6 +20,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 import uuid
@@ -212,43 +213,59 @@ def resolve_claude_command(command: str) -> str:
     모든 프로세스에서 보인다. 동시에 버전 폴더를 스캔해 핀(2.1.187) 의존도 제거한다.
     2026-11-06 부터 앱이 데이터를 `AppData/Local/Claude-Data/claude_*/` 로 옮겨 그곳을 최우선으로 본다.
     """
-    # bare 명령(예: 'claude')은 PATH 에 맡긴다.
+    # bare 명령(예: 'claude')은 PATH 에 맡긴다. 단 PATH 에 없으면(데스크톱 앱 내장 CLI 만
+    # 있는 PC — 앱은 PATH 에 등록하지 않는다) 앱 설치 위치를 스캔한다. 이러면 config 에
+    # 버전·해시가 박힌 절대경로를 핀으로 둘 필요가 없다(업데이트마다 낡는 값).
     if not command or ("/" not in command and os.path.sep not in command):
-        return command
+        bare = command or "claude"
+        if bare.lower() not in ("claude", "claude.exe") or shutil.which(bare):
+            return bare
+        for base in _claude_code_bases():
+            exe = _latest_claude_in(base)
+            if exe is not None:
+                return str(exe)
+        return bare
     # Claude Code 설치 경로처럼 생긴 것만 건드린다(테스트의 가짜 명령·임의 인터프리터는 그대로).
     low = command.replace("\\", "/").lower()
     if "claude-code/" not in low and Path(command).name.lower() not in ("claude.exe", "claude"):
         return command
-    bases: list[Path] = []
-    local = os.environ.get("LOCALAPPDATA", "")
-    # 0) 데스크톱 앱 데이터 이전 위치(2026-11-06~): `AppData/Local/Claude-Data/claude_*/claude-code`.
-    #    앱이 옛 Packages/…/Roaming/Claude 를 비우고(`.user-data-left.*` 표식) 여기로 옮겼다.
-    #    비가상화 경로라 데몬에서도 보인다. 옛 위치에 잔재가 남아도 새 위치를 먼저 본다.
-    if local:
-        for d in glob.glob(os.path.join(local, "Claude-Data", "claude_*", "claude-code")):
-            bases.append(Path(d))
-    # 1) 실제 MSIX 패키지 경로(비가상화, 데몬에서도 보임) — 패밀리명 변해도 글롭으로 잡음.
-    if local:
-        for d in glob.glob(os.path.join(
-                local, "Packages", "Claude_*", "LocalCache",
-                "Roaming", "Claude", "claude-code")):
-            bases.append(Path(d))
-    # 2) 설정 경로에서 유추한 claude-code 디렉터리(…/claude-code/<ver>[/<해시>]/claude.exe)
+    bases = _claude_code_bases(include_roaming=False)
+    # 설정 경로에서 유추한 claude-code 디렉터리(…/claude-code/<ver>[/<해시>]/claude.exe)
     p = Path(command)
     if p.name.lower() == "claude.exe":
         for anc in (p.parent.parent, p.parent.parent.parent):
             if anc.name == "claude-code":
                 bases.append(anc)
                 break
-    # 3) 가상화 Roaming 경로(최후순위)
-    appdata = os.environ.get("APPDATA", "")
-    if appdata:
-        bases.append(Path(appdata) / "Claude" / "claude-code")
+    bases += _claude_code_bases(only_roaming=True)  # 가상화 Roaming(최후순위)
     for base in bases:
         exe = _latest_claude_in(base)
         if exe is not None:
             return str(exe)
     return command  # 못 찾으면 설정값 그대로(에러 메시지로 드러나게)
+
+
+def _claude_code_bases(*, include_roaming: bool = True,
+                       only_roaming: bool = False) -> list[Path]:
+    """데스크톱 앱 내장 claude-code 설치 루트 후보(우선순위 순)."""
+    bases: list[Path] = []
+    local = os.environ.get("LOCALAPPDATA", "")
+    if local and not only_roaming:
+        # 0) 데스크톱 앱 데이터 이전 위치(2026-11-06~): `AppData/Local/Claude-Data/claude_*/claude-code`.
+        #    앱이 옛 Packages/…/Roaming/Claude 를 비우고(`.user-data-left.*` 표식) 여기로 옮겼다.
+        #    비가상화 경로라 데몬에서도 보인다. 옛 위치에 잔재가 남아도 새 위치를 먼저 본다.
+        for d in glob.glob(os.path.join(local, "Claude-Data", "claude_*", "claude-code")):
+            bases.append(Path(d))
+        # 1) 실제 MSIX 패키지 경로(비가상화, 데몬에서도 보임) — 패밀리명 변해도 글롭으로 잡음.
+        for d in glob.glob(os.path.join(
+                local, "Packages", "Claude_*", "LocalCache",
+                "Roaming", "Claude", "claude-code")):
+            bases.append(Path(d))
+    appdata = os.environ.get("APPDATA", "")
+    if appdata and (include_roaming or only_roaming):
+        # 3) 가상화 Roaming 경로(최후순위)
+        bases.append(Path(appdata) / "Claude" / "claude-code")
+    return bases
 
 
 class ClaudeCLIError(RuntimeError):
@@ -581,8 +598,11 @@ class ClaudeCLIClient:
                     f"`{command}` 실행 파일을 찾을 수 없습니다. "
                     "claude CLI 가 PATH 에 있는지 확인하세요.")
         if proc.returncode != 0:
-            # 원인이 stderr 대신 stdout 으로 오는 경우가 많다(사용량 한도 등) → 둘 다 본다.
-            detail = (proc.stderr or "").strip() or (proc.stdout or "").strip()
+            # 원인이 stderr 대신 stdout 으로 오는 경우가 많다(사용량 한도·로그인 만료 등) → 둘 다
+            # 싣는다. stderr 만 쓰면 2.1.33x 의 "login on this machine has ended" 경고가 stdout 의
+            # "Login expired" 를 가려 인증 만료가 일반 실패로 분류됐다(2026-12-01 사고).
+            detail = " | ".join(x for x in ((proc.stdout or "").strip(),
+                                            (proc.stderr or "").strip()) if x)
             if self.error_dump_path is not None:
                 try:  # 데몬 진단용 전체 덤프(폴백 전 '주모델' 실패 원인이 남는다)
                     self.error_dump_path.write_text(json.dumps(
@@ -592,7 +612,7 @@ class ClaudeCLIClient:
                 except OSError:
                     pass
             raise ClaudeCLIError(
-                f"claude CLI 오류(rc={proc.returncode}): {detail[:400] or '(빈 출력)'}",
+                f"claude CLI 오류(rc={proc.returncode}): {detail[:600] or '(빈 출력)'}",
                 rc=proc.returncode)
         return proc.stdout
 
