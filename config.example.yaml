@@ -508,9 +508,8 @@ value_scan:
 
 value_trade:
   enabled: true
-  # 밸류 절대 상한(구 sleeve_pct 60%)은 폐지 — 밸류 예산 = 총노출 한도 − 뇌 실사용액.
-  # brain_reserve_pct: 뇌 몫으로 비워 둘 선택적 예약(0 = 없음).
-  brain_reserve_pct: 0.0
+  # 밸류 절대 상한(구 sleeve_pct 60%)·뇌 예약(구 brain_reserve_pct 30%)은 폐지 —
+  # 밸류 예산 = 총노출 한도 − 뇌 실보유 원가.
   review_per_run: 10
   new_entries_per_run: 1
   new_entries_ceiling: 2

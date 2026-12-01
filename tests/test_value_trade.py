@@ -31,7 +31,7 @@ _OPEN_NOW = datetime(2026, 7, 13, 10, 0, tzinfo=_KST).timestamp()
 
 _CFG_V = {"markets": ["KR", "US"], "dossier_ttl_hours": 400,
           "min_dossier_conviction": 0.4,
-          "brain_reserve_pct": 0.30, "max_per_run": 2,
+          "max_per_run": 2,
           "max_positions": 3, "hard_stop_pct": 0.20}
 
 
@@ -314,12 +314,12 @@ def test_high_priced_symbol_dropped_before_llm(tmp_path):
 
 
 def test_value_trade_cfg_sleeve_defaults():
-    """슬리브 기본값: 밸류 절대 상한 없음(sleeve_pct 폐지) / 뇌 예약 0 / 종목 수 상한 없음."""
+    """슬리브 기본값: 밸류 절대 상한·뇌 예약 없음(둘 다 폐지) / 종목 수 상한 없음."""
     cfg = load_config()
     cfg.raw["value_trade"] = {"enabled": True}                  # 값 미지정 → 기본값
     v = value_trade_cfg(cfg)
     assert "sleeve_pct" not in v
-    assert v["brain_reserve_pct"] == 0.0
+    assert "brain_reserve_pct" not in v
     assert v["max_positions"] is None
     assert v["review_per_run"] == 10
     assert v["new_entries_per_run"] == 1
@@ -328,17 +328,17 @@ def test_value_trade_cfg_sleeve_defaults():
 
 
 # ── 9) 동적 슬리브(compute_sleeve) ────────────────────────────────
-_SLEEVE_KW = {"brain_reserve_pct": 0.30,
-              "max_gross_exposure": 0.90}
+_SLEEVE_KW = {"max_gross_exposure": 0.90}
 
 
-def test_compute_sleeve_brain_idle_uses_gross_minus_reserve():
-    """뇌 유휴 + 예약 0.30 → 총노출 0.90 − 예약 0.30 = base×0.60."""
+def test_compute_sleeve_brain_idle_uses_full_gross():
+    """뇌 유휴 → 총노출 한도 전체(base×0.90). 60% 상한·30% 뇌 예약 없음."""
     s = compute_sleeve(**_SLEEVE_KW, base=1_000_000, value_invested=0,
                        brain_invested=0)
-    assert s["budget"] == 600_000.0
-    assert s["room"] == 600_000.0 and s["base"] == 1_000_000.0
-    assert s["brain_reserve"] == 300_000.0 and s["gross_limit"] == 900_000.0
+    assert s["budget"] == 900_000.0
+    assert s["room"] == 900_000.0 and s["base"] == 1_000_000.0
+    assert s["gross_limit"] == 900_000.0
+    assert "brain_reserve" not in s
 
 
 def test_compute_sleeve_working_buy_reduces_room():
@@ -347,7 +347,7 @@ def test_compute_sleeve_working_buy_reduces_room():
                        brain_invested=0, working_buy_notional=50_000)
     assert s["invested"] == 100_000.0
     assert s["working_buy"] == 50_000.0
-    assert s["room"] == 450_000.0  # 600k - 100k - 50k
+    assert s["room"] == 750_000.0  # 900k - 100k - 50k
 
 
 def test_working_buy_reserved_uses_applied_not_filled(tmp_path):
@@ -407,8 +407,8 @@ def test_working_buy_reserved_settled_avg_missing_uses_order_price(tmp_path):
     assert working_buy_reserved_notional(store, "KR") == 3 * 70_000
 
 
-def test_compute_sleeve_shrinks_when_brain_exceeds_reserve():
-    """뇌가 예비금 초과 사용 → 실사용액이 그대로 차감된다(base×0.90 − base×0.50)."""
+def test_compute_sleeve_shrinks_by_brain_usage():
+    """뇌 실사용액이 그대로 차감된다(base×0.90 − base×0.50)."""
     s = compute_sleeve(**_SLEEVE_KW, base=1_000_000, value_invested=0,
                        brain_invested=500_000)
     assert s["budget"] == 400_000.0
@@ -423,30 +423,30 @@ def test_compute_sleeve_heavy_brain_leaves_negative_room():
 
 
 def test_compute_sleeve_no_absolute_cap_without_reserve():
-    """60% 절대 상한 폐지 — 뇌 예약 0·뇌 유휴면 총노출 한도(base×0.90)까지 쓴다.
+    """60% 절대 상한 폐지 — 뇌 유휴면 총노출 한도(base×0.90)까지 쓴다.
 
     현금 100% 가 아니다: 총노출 한도 밖의 base×0.10 은 항상 남는다.
     """
-    s = compute_sleeve(brain_reserve_pct=0.0, max_gross_exposure=0.90,
+    s = compute_sleeve(max_gross_exposure=0.90,
                        base=1_000_000, value_invested=600_000, brain_invested=0)
     assert s["budget"] == 900_000.0                             # 60% 를 넘는다
     assert s["room"] == 300_000.0                               # 60% 보유에서도 진입 여지
 
 
-def test_compute_sleeve_no_reserve_still_deducts_brain_holdings():
-    """뇌 예약이 0 이어도 뇌가 **실제로 보유한** 원가는 밸류 예산에서 빠진다."""
-    s = compute_sleeve(brain_reserve_pct=0.0, max_gross_exposure=0.90,
+def test_compute_sleeve_still_deducts_brain_holdings():
+    """뇌 예약은 없어도 뇌가 **실제로 보유한** 원가는 밸류 예산에서 빠진다."""
+    s = compute_sleeve(max_gross_exposure=0.90,
                        base=1_000_000, value_invested=0, brain_invested=200_000)
     assert s["budget"] == 700_000.0
 
 
-def test_compute_sleeve_rejects_legacy_sleeve_pct():
-    """sleeve_pct 인자는 사라졌다 — 남은 호출부가 조용히 상한을 되살리지 못하게."""
+def test_compute_sleeve_rejects_legacy_args():
+    """sleeve_pct·brain_reserve_pct 인자는 사라졌다 — 남은 호출부가 조용히 되살리지 못하게."""
     import pytest
-    with pytest.raises(TypeError):
-        compute_sleeve(sleeve_pct=0.6, brain_reserve_pct=0.0,
-                       max_gross_exposure=0.9, base=1.0,
-                       value_invested=0, brain_invested=0)
+    for legacy in ({"sleeve_pct": 0.6}, {"brain_reserve_pct": 0.3}):
+        with pytest.raises(TypeError):
+            compute_sleeve(**legacy, max_gross_exposure=0.9, base=1.0,
+                           value_invested=0, brain_invested=0)
 
 
 def test_compute_sleeve_zero_base_blocks_entry():
@@ -456,20 +456,18 @@ def test_compute_sleeve_zero_base_blocks_entry():
 
 
 def test_compute_sleeve_none_gross_treated_as_one():
-    s = compute_sleeve(brain_reserve_pct=0.30,
-                       max_gross_exposure=None, base=1_000_000,
+    s = compute_sleeve(max_gross_exposure=None, base=1_000_000,
                        value_invested=0, brain_invested=0)
     assert s["gross_limit"] == 1_000_000.0                      # gross=1.0
-    assert s["budget"] == 1_000_000.0 - 300_000.0
+    assert s["budget"] == 1_000_000.0
 
 
 def test_compute_sleeve_matches_live_numbers():
     """슬리브 산식 검산 — 기존 뇌·밸류 포지션이 있을 때 예산·잔여."""
-    s = compute_sleeve(brain_reserve_pct=0.30,
-                       max_gross_exposure=0.90, base=994_006,
+    s = compute_sleeve(max_gross_exposure=0.90, base=994_006,
                        value_invested=95_760, brain_invested=267_500)
-    assert s["budget"] == 596_403.6                             # 894,605.4 − 298,201.8
-    assert s["room"] == 500_643.6
+    assert s["budget"] == 627_105.4                             # 894,605.4 − 267,500
+    assert s["room"] == 531_345.4
 
 
 def test_runner_sleeve_uses_brain_usage_and_skips(tmp_path):

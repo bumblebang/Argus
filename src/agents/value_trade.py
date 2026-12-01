@@ -111,9 +111,8 @@ def value_trade_cfg(cfg: AppConfig) -> dict:
         max_pos = int(raw["max_positions"])
     return {
         "enabled": bool(raw.get("enabled", False)),
-        # sleeve_pct(밸류 절대 상한 60%)는 2026-12-01 폐지 — 설정에 남아 있어도 무시한다.
-        # 뇌 예약 기본값도 0: 뇌가 거의 거래하지 않아 비워 둔 몫이 놀고 있었다.
-        "brain_reserve_pct": float(raw.get("brain_reserve_pct", 0.0)),
+        # sleeve_pct(밸류 절대 상한 60%)·brain_reserve_pct(뇌 예약 30%)는 2026-12-01
+        # 폐지 — 설정에 남아 있어도 무시한다. 뇌가 거의 거래하지 않아 비워 둔 몫이 놀았다.
         "max_per_run": review,  # 게이트 루프 호환 별칭 = review_per_run
         "review_per_run": review,
         "new_entries_per_run": target_new,
@@ -151,19 +150,18 @@ def value_trade_cfg(cfg: AppConfig) -> dict:
 
 
 # ── 슬리브 예산(순수 함수 — 러너·대시보드 공유) ─────────────────────
-def compute_sleeve(*, brain_reserve_pct: float,
-                   max_gross_exposure: float | None, base: float,
+def compute_sleeve(*, max_gross_exposure: float | None, base: float,
                    value_invested: float, brain_invested: float,
                    working_buy_notional: float = 0.0) -> dict:
     """밸류 슬리브의 동적 예산/투자/잔여(전부 원가 기준 qty×avg_price).
 
         gross   = max_gross_exposure (None 이면 1.0)
-        budget  = max(0, base*gross - max(brain_invested, base*brain_reserve_pct))
+        budget  = max(0, base*gross - brain_invested)
         room    = budget - value_invested - working_buy_notional
 
     밸류 고유의 절대 상한(구 sleeve_pct 60%)은 없다 — 밸류는 계좌 총노출 한도
     (max_gross_exposure) 안에서 뇌(단타/스윙)가 **실제로 쓰고 있는** 원가만 빼고
-    전부 쓸 수 있다. brain_reserve_pct 는 뇌 몫으로 비워 둘 선택적 예약(기본 0)이다.
+    전부 쓸 수 있다. 뇌 몫으로 미리 비워 두는 예약(구 brain_reserve_pct)도 없다.
     총노출 한도 덕에 base*(1-gross) 만큼의 현금은 항상 남는다. 종목당 비중 상한 등은
     리스크 게이트가 별도로 건다.
 
@@ -176,16 +174,14 @@ def compute_sleeve(*, brain_reserve_pct: float,
     """
     gross = 1.0 if max_gross_exposure is None else float(max_gross_exposure)
     base = float(base)
-    brain_reserve = base * float(brain_reserve_pct)
     gross_limit = base * gross
-    budget = max(0.0, gross_limit - max(float(brain_invested), brain_reserve))
+    budget = max(0.0, gross_limit - float(brain_invested))
     working = float(working_buy_notional or 0.0)
     return {"budget": round(budget, 2),
             "invested": round(float(value_invested), 2),
             "room": round(budget - float(value_invested) - working, 2),
             "base": round(base, 2),
             "brain_invested": round(float(brain_invested), 2),
-            "brain_reserve": round(brain_reserve, 2),
             "gross_limit": round(gross_limit, 2),
             "working_buy": round(working, 2)}
 
@@ -733,8 +729,7 @@ class ValueRunner:
             log.warning("[value_trade][%s] working BUY 명목 산출 실패: %s",
                         market, e)
             working_buy = 0.0
-        return compute_sleeve(brain_reserve_pct=cfg_v["brain_reserve_pct"],
-                              max_gross_exposure=self.cfg.risk.get("max_gross_exposure"),
+        return compute_sleeve(max_gross_exposure=self.cfg.risk.get("max_gross_exposure"),
                               base=self._exposure_base_amount(market),
                               value_invested=invested,
                               brain_invested=brain_invested,

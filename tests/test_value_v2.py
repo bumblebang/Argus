@@ -36,7 +36,7 @@ _OPEN_NOW = datetime(2026, 7, 13, 10, 0, tzinfo=_KST).timestamp()
 
 _CFG_V = {"markets": ["KR", "US"], "dossier_ttl_hours": 400,
           "min_dossier_conviction": 0.4,
-          "brain_reserve_pct": 0.30, "max_per_run": 2,
+          "max_per_run": 2,
           "max_positions": 3, "hard_stop_pct": 0.20, "tranches": [1.0],
           "tranche_min_days": 7}
 
@@ -399,8 +399,7 @@ def _dash_data(now=None, positions=(), **kw):
          "decisions": [], "dossiers": [], "disclosures": [], "live_trades": [],
          "athena_runs": [], "closed_pos": [], "paper": None, "trades": None,
          "alpha": [], "base_rates": None, "snapshot": None, "live_mode": False,
-         "value_cfg": {"brain_reserve_pct": 0.3,
-                       "time_stop_days": 120, "markets": ["KR", "US"],
+         "value_cfg": {"time_stop_days": 120, "markets": ["KR", "US"],
                        "capital": {"KR": 1_000_000}, "max_gross_exposure": 0.9,
                        "exposure_base": "capital", "tranches": [1.0]},
          "value_watchlist": [], "value_decisions": []}
@@ -445,7 +444,7 @@ def test_dashboard_sleeve_card_is_dynamic_and_shows_brain_usage():
            {"symbol": "005930", "market": "KR", "state": "open", "strategy": "swing",
             "qty": 1000, "avg_price": 267.5, "opened_at": now - 3 * 86400,
             "meta": json.dumps({})}]
-    vcfg = {"brain_reserve_pct": 0.3, "time_stop_days": 120,
+    vcfg = {"time_stop_days": 120,
             "markets": ["KR"], "capital": {"KR": 1_000_000},
             "max_gross_exposure": 0.9, "exposure_base": "equity",
             "tranches": [1.0]}
@@ -455,8 +454,9 @@ def test_dashboard_sleeve_card_is_dynamic_and_shows_brain_usage():
     assert "동적 · 총노출 한도 − 뇌 사용" in html
     assert "상한 60%" not in html
     assert "뇌 사용 ₩267,500" in html
-    assert "₩596,404" in html                                # 예산(동적)
-    assert "잔여 ₩500,644" in html
+    assert "₩627,105" in html                                # 예산 = 총노출 90% − 뇌 사용
+    assert "잔여 ₩531,345" in html
+    assert "활주로" not in html
 
 
 def test_dashboard_value_tab_survives_missing_files(monkeypatch, tmp_path):
