@@ -723,17 +723,15 @@ def _read_value_cfg() -> dict:
     """config 의 밸류 트랙 파라미터(슬리브·시간손절·시장) + 슬리브 계산에 필요한 risk 값.
 
     슬리브 예산은 뇌 사용량에 반응하는 동적 값이라(src.agents.value_trade.compute_sleeve)
-    capital 뿐 아니라 max_gross_exposure·exposure_base·brain_reserve_pct 까지 필요하다.
+    capital 뿐 아니라 max_gross_exposure·exposure_base 까지 필요하다.
     """
-    out = {"sleeve_pct": 0.60, "brain_reserve_pct": 0.30, "time_stop_days": 120,
+    out = {"time_stop_days": 120,
            "markets": ["KR", "US"], "capital": {}, "tranches": [1.0],
            "max_gross_exposure": None, "exposure_base": "capital"}
     try:
         import yaml
         raw = yaml.safe_load(CONFIG.read_text(encoding="utf-8")) or {}
         v = raw.get("value_trade", {}) or {}
-        out["sleeve_pct"] = float(v.get("sleeve_pct", 0.60))
-        out["brain_reserve_pct"] = float(v.get("brain_reserve_pct", 0.30))
         out["time_stop_days"] = int(v.get("time_stop_days", 120))
         out["markets"] = list(v.get("markets", ["KR", "US"]))
         out["tranches"] = list(v.get("tranches", [1.0]))
@@ -3662,7 +3660,6 @@ def _value_html(d: dict) -> str:
     # 1) 슬리브 현황(시장별 예산/투자/잔여) — ValueRunner._sleeve 와 **같은 순수 함수**로
     #    계산한다(compute_sleeve). 예산은 뇌 사용량에 반응하는 동적 값이다.
     p.append("<div class=sec>밸류 슬리브 (시장별)</div><div class=grid>")
-    sleeve_pct = float(vcfg.get("sleeve_pct") or 0)
     snap = d.get("snapshot")
     open_rows = [x for x in (d.get("positions") or []) if x.get("state") == "open"]
     for m in (vcfg.get("markets") or ["KR", "US"]):
@@ -3673,9 +3670,7 @@ def _value_html(d: dict) -> str:
                     if x.get("market") == m and not _is_value_pos(x))
         # capital 기준일 때만 working BUY 차감(로드 시 스냅). equity 면 이중 차감 금지.
         working = float((d.get("working_buy_notional") or {}).get(m) or 0)
-        s = compute_sleeve(sleeve_pct=sleeve_pct,
-                           brain_reserve_pct=float(vcfg.get("brain_reserve_pct") or 0),
-                           max_gross_exposure=vcfg.get("max_gross_exposure"),
+        s = compute_sleeve(max_gross_exposure=vcfg.get("max_gross_exposure"),
                            base=_sleeve_base(vcfg, snap, m),
                            value_invested=invested, brain_invested=brain,
                            working_buy_notional=working)
@@ -3683,13 +3678,12 @@ def _value_html(d: dict) -> str:
         used_s = f"{invested / budget * 100:.0f}%" if budget else "–"
         rcls = "neg" if room <= 0 else "pos"
         p.append(f"<div class=card><div class=k>{escape(m)} 슬리브 <small>"
-                 f"동적 · 상한 {sleeve_pct*100:.0f}%</small></div>"
+                 f"동적 · 총노출 한도 − 뇌 사용</small></div>"
                  f"<div class='v mono' style='font-size:17px'>{_money(budget, m)}</div>"
                  f"<div class='mono muted' style='margin-top:4px;font-size:12px'>"
                  f"투자 {_money(invested, m)} ({used_s})</div>"
                  f"<div class='mono muted' style='font-size:12px'>"
-                 f"뇌 사용 {_money(s['brain_invested'], m)} "
-                 f"<span class=muted>/ 활주로 {_money(s['brain_reserve'], m)}</span></div>"
+                 f"뇌 사용 {_money(s['brain_invested'], m)}</div>"
                  f"<div class='mono {rcls}' style='font-size:12px'>잔여 {_money(room, m)}</div>"
                  f"</div>")
     p.append(f"<div class=card><div class=k>밸류 보유</div>"

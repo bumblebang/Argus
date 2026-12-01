@@ -111,8 +111,8 @@ def value_trade_cfg(cfg: AppConfig) -> dict:
         max_pos = int(raw["max_positions"])
     return {
         "enabled": bool(raw.get("enabled", False)),
-        "sleeve_pct": float(raw.get("sleeve_pct", 0.60)),
-        "brain_reserve_pct": float(raw.get("brain_reserve_pct", 0.30)),
+        # sleeve_pct(밸류 절대 상한 60%)·brain_reserve_pct(뇌 예약 30%)는 2026-12-01
+        # 폐지 — 설정에 남아 있어도 무시한다. 뇌가 거의 거래하지 않아 비워 둔 몫이 놀았다.
         "max_per_run": review,  # 게이트 루프 호환 별칭 = review_per_run
         "review_per_run": review,
         "new_entries_per_run": target_new,
@@ -150,21 +150,20 @@ def value_trade_cfg(cfg: AppConfig) -> dict:
 
 
 # ── 슬리브 예산(순수 함수 — 러너·대시보드 공유) ─────────────────────
-def compute_sleeve(*, sleeve_pct: float, brain_reserve_pct: float,
-                   max_gross_exposure: float | None, base: float,
+def compute_sleeve(*, max_gross_exposure: float | None, base: float,
                    value_invested: float, brain_invested: float,
                    working_buy_notional: float = 0.0) -> dict:
     """밸류 슬리브의 동적 예산/투자/잔여(전부 원가 기준 qty×avg_price).
 
         gross   = max_gross_exposure (None 이면 1.0)
-        dynamic = base*gross - max(brain_invested, base*brain_reserve_pct)
-        budget  = max(0, min(base*sleeve_pct, dynamic))
+        budget  = max(0, base*gross - brain_invested)
         room    = budget - value_invested - working_buy_notional
 
-    sleeve_pct 는 **절대 상한**(고정 배분이 아니다), brain_reserve_pct 는 뇌(단타/스윙)
-    트랙에 항상 남겨둘 활주로다 — 밸류는 자본을 수개월 잠그므로, 뇌가 아직 안 쓴 여유는
-    빌려주되 예비금 아래로는 절대 내려가지 않게 한다. 뇌가 예비금보다 많이 쓰고 있으면
-    그 실사용액이 그대로 차감돼 밸류 예산이 줄어든다.
+    밸류 고유의 절대 상한(구 sleeve_pct 60%)은 없다 — 밸류는 계좌 총노출 한도
+    (max_gross_exposure) 안에서 뇌(단타/스윙)가 **실제로 쓰고 있는** 원가만 빼고
+    전부 쓸 수 있다. 뇌 몫으로 미리 비워 두는 예약(구 brain_reserve_pct)도 없다.
+    총노출 한도 덕에 base*(1-gross) 만큼의 현금은 항상 남는다. 종목당 비중 상한 등은
+    리스크 게이트가 별도로 건다.
 
     working_buy_notional 은 미반영 BUY 잔량(qty−applied_qty)×주문가. 포지션에 아직
     안 잡혔어도 room 을 잡아두지 않으면 다음 진입이 같은 예산을 이중 사용한다.
@@ -175,17 +174,14 @@ def compute_sleeve(*, sleeve_pct: float, brain_reserve_pct: float,
     """
     gross = 1.0 if max_gross_exposure is None else float(max_gross_exposure)
     base = float(base)
-    brain_reserve = base * float(brain_reserve_pct)
     gross_limit = base * gross
-    dynamic = gross_limit - max(float(brain_invested), brain_reserve)
-    budget = max(0.0, min(base * float(sleeve_pct), dynamic))
+    budget = max(0.0, gross_limit - float(brain_invested))
     working = float(working_buy_notional or 0.0)
     return {"budget": round(budget, 2),
             "invested": round(float(value_invested), 2),
             "room": round(budget - float(value_invested) - working, 2),
             "base": round(base, 2),
             "brain_invested": round(float(brain_invested), 2),
-            "brain_reserve": round(brain_reserve, 2),
             "gross_limit": round(gross_limit, 2),
             "working_buy": round(working, 2)}
 
@@ -733,9 +729,7 @@ class ValueRunner:
             log.warning("[value_trade][%s] working BUY 명목 산출 실패: %s",
                         market, e)
             working_buy = 0.0
-        return compute_sleeve(sleeve_pct=cfg_v["sleeve_pct"],
-                              brain_reserve_pct=cfg_v["brain_reserve_pct"],
-                              max_gross_exposure=self.cfg.risk.get("max_gross_exposure"),
+        return compute_sleeve(max_gross_exposure=self.cfg.risk.get("max_gross_exposure"),
                               base=self._exposure_base_amount(market),
                               value_invested=invested,
                               brain_invested=brain_invested,
@@ -831,9 +825,9 @@ class ValueRunner:
             funnel["exit_only"] = True
             funnel["skip_entries"] = "sleeve_full"
 
-        # 종목 수 상한은 두지 않는다 — 개수는 **자본 정책**이 정한다(슬리브 60% ·
-        # 종목당 20~25% · 뇌 몫 30% · 총노출 90%). 칸으로 한 번 더 막으면 뇌가 예약된
-        # 30% 를 갖고도 자리가 없어 못 쓰는 상태가 생겨 예약의 의미가 깨진다.
+        # 종목 수 상한은 두지 않는다 — 개수는 **자본 정책**이 정한다(종목당 20~25% ·
+        # 총노출 90% − 뇌 실사용액). 칸으로 한 번 더 막으면 뇌가 노출 여유를 갖고도
+        # 자리가 없어 못 쓰는 상태가 생긴다.
         # 계좌 상한이 명시된 경우에만(레거시/테스트) 미리 반영해 어차피 거부될 BUY 를
         # LLM 에 태우지 않는다.
         acct_cap = self.risk.max_positions_for(market) if self.risk else None
