@@ -289,6 +289,8 @@ agents:
     scan_cap: 40
   max_tokens: 8000
   thinking: true
+  # "claude" = PATH → 없으면 데스크톱 앱 내장 CLI(Claude-Data/…/claude-code/<ver>/<해시>) 자동 탐색.
+  # 버전·해시가 박힌 절대경로는 앱 업데이트마다 낡으니 넣지 않는다.
   claude_command: "claude"
   claude_model: "opus"
   claude_val_model: "opus"

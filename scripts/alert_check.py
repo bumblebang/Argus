@@ -11,6 +11,7 @@
   B2. bridge 모드 + bridge.heartbeat 미무장     -> circuit 위험(조기 경보)
   B3. 장 상태 교차검증(정규장) — 토스 캐시 vs US Finnhub/Yahoo, KR 정규장 달력
   B4. LLM 정지 — 모드가 ok 인 채 조용히 실패(CLI 경로 오류 등, 2026-10 일주일 무음 사고)
+  B5. claude 인증 만료 임박(D-3~) — `claude auth status` 의 loginExpiresAt(6h 캐시)
        뇌: 마지막 brain_done 이후 에러 N건 / Athena·밸류 스캔: 마지막 실행이 done 0·failed>0
        시간 창이 아니라 '성공 기록'으로만 풀린다(재기동·휴장으로 꺼지지 않음).
   C. (레거시 폴백) DB 최근 인증 에러 — mode 파일 없을 때
@@ -102,8 +103,7 @@ def unresolved_renotify_due(
     return (q_due or o_due), has_q, has_o
 
 # 인증 만료 마커(DB 폴백용). 세션/주간 한도와 구분.
-_AUTH_MARKERS = ("access token", "oauth", "expired", "authenticate",
-                 "refresh_token", "not logged in")
+_AUTH_MARKERS = bm.AUTH_MARKERS  # 뇌 모드 판정과 같은 목록(이중 관리 금지)
 
 
 def _fmt_reset(reset_at: float | None) -> str:
@@ -418,6 +418,122 @@ def _auth_expired_recent(now: float, window: float = 3600.0) -> bool:
     return False
 
 
+CLI_ERROR_DUMP = ROOT / "data" / "claude_cli_error.json"
+AUTH_STATUS_CACHE = ROOT / "data" / "claude_auth_status.json"
+AUTH_STATUS_TTL_SEC = 6 * 3600       # `claude auth status` 재조회 주기(평시)
+AUTH_STATUS_TTL_NEAR_SEC = 1800      # 만료 임박·만료·조회 실패 땐 30분마다
+AUTH_EXPIRY_WARN_DAYS = 3            # 만료 N일 전부터 사전 경보
+TOKEN_EXPIRES_ENV = "CLAUDE_CODE_OAUTH_TOKEN_EXPIRES"  # 장기 토큰 만료일(YYYY-MM-DD, 선택)
+
+
+def _cli_auth_dump_recent(now: float, window: float = 3600.0,
+                          path: Path | None = None) -> float | None:
+    """모든 claude CLI 소비자(뇌·Athena·밸류)가 공유하는 마지막 실패 덤프가 창 안의 인증
+    오류면 그 시각, 아니면 None. 뇌 이벤트만 보던 `_auth_expired_recent` 의 사각(밸류·Athena
+    만 먼저 실패하는 아침 배치)을 메운다."""
+    try:
+        d = json.loads((path or CLI_ERROR_DUMP).read_text(encoding="utf-8"))
+        ts = float(d.get("ts") or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    if now - ts > window:
+        return None
+    text = f"{d.get('stdout') or ''} {d.get('stderr') or ''}"
+    low = text.lower()
+    if "session limit" in low or "weekly limit" in low:
+        return None
+    return ts if bm.is_auth_error(text) else None
+
+
+def _parse_iso(s: str | None) -> float | None:
+    if not s:
+        return None
+    try:
+        return datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def auth_expiry_reasons(status: dict | None, now: float, *,
+                        warn_days: int = AUTH_EXPIRY_WARN_DAYS,
+                        token_expires: str | None = None) -> tuple[list[str], bool]:
+    """`claude auth status` 결과 → (사전 경보 문구, 이미 만료/미로그인 여부). 순수 함수.
+
+    claude.ai 로그인은 약 30일 수명(`loginExpiresAt`)이라 실패가 쌓이기 전에 알린다.
+    장기 토큰(`authMethod=oauth_token`, `claude setup-token`)은 만료일을 CLI 가 모르므로
+    `.env` 의 CLAUDE_CODE_OAUTH_TOKEN_EXPIRES 로 받는다(없으면 사전 경보 생략).
+    """
+    if not isinstance(status, dict) or not status:
+        return [], False
+    if status.get("loggedIn") is False:
+        return [], True
+    if status.get("authMethod") == "oauth_token":
+        exp = _parse_iso(f"{token_expires}T00:00:00+09:00") if token_expires else None
+        what = "장기 토큰"
+    else:
+        exp = _parse_iso(status.get("loginExpiresAt"))
+        what = "로그인"
+    if exp is None:
+        return [], False
+    if exp <= now:
+        return [], True
+    left = exp - now
+    if left > warn_days * 86400:
+        return [], False
+    days = int(left // 86400)
+    when = datetime.fromtimestamp(exp, _SEOUL).strftime("%m/%d %H:%M")
+    fix = ("claude setup-token 으로 재발급 후 .env 갱신" if what == "장기 토큰"
+           else "scripts\\claude_login.bat 로 미리 재로그인(또는 claude_setup_token.bat 로 1년 토큰)")
+    return [f"claude 인증 만료 임박 D-{days} — {what} {when} KST 만료. {fix}"], False
+
+
+def _claude_auth_status(now: float, *, cache: Path | None = None,
+                        runner=None) -> dict | None:
+    """봇이 쓰는 claude.exe 의 `auth status` JSON(캐시). 실패하면 None — 경보 판정을 막지 않는다."""
+    cache = cache or AUTH_STATUS_CACHE
+    try:
+        c = json.loads(cache.read_text(encoding="utf-8"))
+        age = now - float(c.get("fetched_at") or 0)
+        st = c.get("status")
+        near = (not isinstance(st, dict)
+                or auth_expiry_reasons(st, now, token_expires=os.getenv(TOKEN_EXPIRES_ENV))
+                != ([], False))
+        if age < (AUTH_STATUS_TTL_NEAR_SEC if near else AUTH_STATUS_TTL_SEC):
+            return st if isinstance(st, dict) else None
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    st: dict | None = None
+    try:
+        if runner is None:
+            import subprocess
+            from src.agents.llm import resolve_claude_command
+            from src.config import load_config
+            try:
+                configured = (load_config().raw.get("agents") or {}).get(
+                    "claude_command", "claude")
+            except Exception:
+                configured = "claude"   # 설정 없음 → PATH/앱 내장 CLI 자동 탐색
+            exe = resolve_claude_command(configured)
+            kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+            p = subprocess.run([exe, "auth", "status"], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=45, **kw)
+            out = p.stdout
+        else:
+            out = runner()
+        parsed = json.loads(out)
+        if isinstance(parsed, dict):
+            st = {k: parsed.get(k) for k in
+                  ("loggedIn", "authMethod", "loginExpiresAt", "subscriptionType")}
+    except Exception:
+        st = None
+    try:
+        cache.write_text(json.dumps({"fetched_at": now, "status": st}, ensure_ascii=False),
+                         encoding="utf-8")
+    except OSError:
+        pass
+    return st
+
+
 @lru_cache(maxsize=1)
 def _ntfy_topic() -> str:
     try:
@@ -646,7 +762,22 @@ def main() -> int:
     mode_state = _load_brain_mode()
     mode = str(mode_state.get("mode") or "ok")
     reset_at = mode_state.get("reset_at")
-    auth_expired = (mode == "auth_needed") or _auth_expired_recent(now)
+    auth_status = _claude_auth_status(now)
+    expiry_reasons, auth_status_expired = auth_expiry_reasons(
+        auth_status, now, token_expires=os.getenv(TOKEN_EXPIRES_ENV))
+    dump_ts = _cli_auth_dump_recent(now)
+    # 덤프는 재로그인 뒤에도 최대 1시간 남는다 → 그 뒤에 조회한 auth status 가 멀쩡하면 무시.
+    status_fresh_ok = False
+    if auth_status and not auth_status_expired and dump_ts is not None:
+        try:
+            fetched = float(json.loads(AUTH_STATUS_CACHE.read_text(encoding="utf-8"))
+                            .get("fetched_at") or 0)
+            status_fresh_ok = fetched > dump_ts
+        except (OSError, ValueError, TypeError):
+            status_fresh_ok = False
+    auth_expired = ((mode == "auth_needed") or _auth_expired_recent(now)
+                    or auth_status_expired
+                    or (dump_ts is not None and not status_fresh_ok))
     inbox, max_age = _bridge_inbox_and_max_age()
     armed = is_bridge_armed(inbox, max_age_sec=max_age, now=now)
     from src.ops_budget import budget_gauge, format_budget_push_line
@@ -680,6 +811,8 @@ def main() -> int:
         llm_health=_llm_health(),
     )
     reasons.extend(crosscheck_reasons(now))
+    if not auth_expired:
+        reasons.extend(expiry_reasons)
     next_actions = actions_for(reasons, brain_mode=mode)
     budget_line = format_budget_push_line(gauge)
 

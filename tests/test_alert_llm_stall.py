@@ -142,6 +142,8 @@ def _run_main(tmp_path, monkeypatch, now, rows):
     monkeypatch.setattr(ac, "_read_heartbeat", lambda n: (2.0, {}))
     monkeypatch.setattr(ac, "_load_brain_mode", lambda: {"mode": "ok"})
     monkeypatch.setattr(ac, "_auth_expired_recent", lambda n: False)
+    monkeypatch.setattr(ac, "_claude_auth_status", lambda n: None)
+    monkeypatch.setattr(ac, "_cli_auth_dump_recent", lambda n: None)
     monkeypatch.setattr(ac, "crosscheck_reasons", lambda n: [])
     monkeypatch.setattr(ac, "is_bridge_armed", lambda *a, **k: True)
     monkeypatch.setattr(ac, "_ntfy_topic", lambda: "t")

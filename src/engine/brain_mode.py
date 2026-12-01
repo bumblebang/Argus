@@ -19,8 +19,12 @@ from typing import Any
 MODES = ("ok", "bridge", "circuit_open", "auth_needed")
 DEFAULT_PATH_NAME = "brain_mode.json"
 
-_AUTH_MARKERS = ("access token", "oauth", "expired", "authenticate",
-                 "refresh_token", "not logged in")
+# 인증 만료/무효 문구. CLI 버전마다 바뀐다 — 2.1.33x 는 stdout "Login expired · Run /login",
+# stderr "the claude.ai login on this machine has ended … Run claude auth login".
+AUTH_MARKERS = ("access token", "oauth", "expired", "authenticate",
+                "refresh_token", "not logged in", "login on this machine has ended",
+                "run /login", "claude auth login", "invalid api key")
+_AUTH_MARKERS = AUTH_MARKERS  # 하위호환
 
 
 def default_state(*, now: float | None = None) -> dict[str, Any]:

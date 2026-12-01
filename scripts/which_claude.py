@@ -35,16 +35,35 @@ def check(exe: str, timeout: int = 90) -> int:
         print(f"[실패] claude 실행 불가: {type(e).__name__}: {e}")
         return 1
     out = ((p.stdout or "") + (p.stderr or "")).strip()
-    # CLI 는 인증 실패를 rc=0 + 본문 메시지로 흘리기도 한다 → 문자열로도 판정.
-    bad = ("authenticate" in out.lower() or "expired" in out.lower()
-           or "api error" in out.lower())
+    # CLI 는 인증 실패를 rc=0 + 본문 메시지로 흘리기도 한다 → 문자열로도 판정(뇌 모드와 같은 목록).
+    from src.engine.brain_mode import is_auth_error
+    bad = is_auth_error(out) or "api error" in out.lower()
     if p.returncode != 0 or bad:
         print(f"[실패] 인증 안 됨: {out[:200]}")
         print("  -> 이 창에서 위 경로의 claude 를 실행하고 /login 하세요"
               " (Claude 구독으로 로그인, API 키 아님).")
         return 1
     print(f"[정상] 봇이 쓰는 claude 인증 OK. 응답: {out[:60]}")
+    _print_auth_status(exe)
     return 0
+
+
+def _print_auth_status(exe: str) -> None:
+    """인증 방식·만료 시각 표시(장기 토큰이면 .env 의 만료일)."""
+    import json
+    import os
+    try:
+        p = subprocess.run([exe, "auth", "status"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=45)
+        st = json.loads(p.stdout)
+    except Exception as e:
+        print(f"  (auth status 조회 실패: {type(e).__name__})")
+        return
+    if st.get("authMethod") == "oauth_token":
+        exp = os.getenv("CLAUDE_CODE_OAUTH_TOKEN_EXPIRES") or "미기재(.env CLAUDE_CODE_OAUTH_TOKEN_EXPIRES)"
+        print(f"  인증 방식: 장기 토큰 · 만료 {exp}")
+    else:
+        print(f"  인증 방식: {st.get('authMethod')} · 만료 {st.get('loginExpiresAt') or '?'}")
 
 
 def main() -> int:
