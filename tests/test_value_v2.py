@@ -35,7 +35,7 @@ _KST = ZoneInfo("Asia/Seoul")
 _OPEN_NOW = datetime(2026, 7, 13, 10, 0, tzinfo=_KST).timestamp()
 
 _CFG_V = {"markets": ["KR", "US"], "dossier_ttl_hours": 400,
-          "min_dossier_conviction": 0.4, "sleeve_pct": 0.60,
+          "min_dossier_conviction": 0.4,
           "brain_reserve_pct": 0.30, "max_per_run": 2,
           "max_positions": 3, "hard_stop_pct": 0.20, "tranches": [1.0],
           "tranche_min_days": 7}
@@ -399,7 +399,7 @@ def _dash_data(now=None, positions=(), **kw):
          "decisions": [], "dossiers": [], "disclosures": [], "live_trades": [],
          "athena_runs": [], "closed_pos": [], "paper": None, "trades": None,
          "alpha": [], "base_rates": None, "snapshot": None, "live_mode": False,
-         "value_cfg": {"sleeve_pct": 0.6, "brain_reserve_pct": 0.3,
+         "value_cfg": {"brain_reserve_pct": 0.3,
                        "time_stop_days": 120, "markets": ["KR", "US"],
                        "capital": {"KR": 1_000_000}, "max_gross_exposure": 0.9,
                        "exposure_base": "capital", "tranches": [1.0]},
@@ -445,14 +445,15 @@ def test_dashboard_sleeve_card_is_dynamic_and_shows_brain_usage():
            {"symbol": "005930", "market": "KR", "state": "open", "strategy": "swing",
             "qty": 1000, "avg_price": 267.5, "opened_at": now - 3 * 86400,
             "meta": json.dumps({})}]
-    vcfg = {"sleeve_pct": 0.6, "brain_reserve_pct": 0.3, "time_stop_days": 120,
+    vcfg = {"brain_reserve_pct": 0.3, "time_stop_days": 120,
             "markets": ["KR"], "capital": {"KR": 1_000_000},
             "max_gross_exposure": 0.9, "exposure_base": "equity",
             "tranches": [1.0]}
     snap = {"cash": {"KR": 637_006.0}, "market_value": {"KR": 357_000.0}}
     html = dash._value_html(_dash_data(now=now, positions=pos, value_cfg=vcfg,
                                        snapshot=snap))
-    assert "동적 · 상한 60%" in html
+    assert "동적 · 총노출 한도 − 뇌 사용" in html
+    assert "상한 60%" not in html
     assert "뇌 사용 ₩267,500" in html
     assert "₩596,404" in html                                # 예산(동적)
     assert "잔여 ₩500,644" in html

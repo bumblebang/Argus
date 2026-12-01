@@ -30,7 +30,7 @@ _KST = ZoneInfo("Asia/Seoul")
 _OPEN_NOW = datetime(2026, 7, 13, 10, 0, tzinfo=_KST).timestamp()
 
 _CFG_V = {"markets": ["KR", "US"], "dossier_ttl_hours": 400,
-          "min_dossier_conviction": 0.4, "sleeve_pct": 0.60,
+          "min_dossier_conviction": 0.4,
           "brain_reserve_pct": 0.30, "max_per_run": 2,
           "max_positions": 3, "hard_stop_pct": 0.20}
 
@@ -231,13 +231,13 @@ def test_sleeve_skips_when_budget_exhausted(tmp_path):
     wl = {"900001": _entry(name="밸류1", conviction=0.7, fair_low_pct=30.0,
                            metrics={"price": 1000.0})}
     runner, store = _build_runner(tmp_path, wl)
-    # base = 게이트 기준(exposure_base=capital) 1,000,000. 뇌 유휴라 예산은 절대 상한
-    # 1,000,000×0.60 = 600,000(동적: 900,000 − 예비금 300,000 = 600,000). value 로 소진.
-    store.open_position("000001", "KR", 600, 1000.0, strategy="value",
+    # base = 게이트 기준(exposure_base=capital) 1,000,000. 밸류 절대 상한이 없고 뇌
+    # 예약 0·뇌 유휴라 예산은 총노출 한도 1,000,000×0.90 = 900,000. value 로 소진.
+    store.open_position("000001", "KR", 900, 1000.0, strategy="value",
                         meta={"source": "value", "horizon": "position",
                               "fair_high": 2000.0})
     # 페이퍼에도 같은 보유가 있어야 SELL 사이징이 동작(출구 전용 사이클).
-    runner.broker.account.apply_fill("000001", "KR", "BUY", 600, 1000.0, 0, "seed")
+    runner.broker.account.apply_fill("000001", "KR", "BUY", 900, 1000.0, 0, "seed")
     summary = runner.run()
     m = summary["markets"]["KR"]
     assert m.get("funnel", {}).get("skip_entries") == "sleeve_full"
@@ -263,8 +263,8 @@ def test_sleeve_skips_when_max_positions_reached(tmp_path):
 def test_capital_not_slots_limits_new_entries(tmp_path):
     """종목 수 상한은 없다 — 신규를 막는 건 **자금**뿐.
 
-    base 1,000,000 · 슬리브 60%(=600,000) · 신규 진입 최소 요건 150,000.
-    3종(540,000) 뒤 잔여 60,000 < 150,000 → 신규 0. 칸이 남아서가 아니라 돈이 없어서다.
+    base 1,000,000 · 예산 = 총노출 90%(=900,000) · 신규 진입 최소 요건 150,000.
+    3종(810,000) 뒤 잔여 90,000 < 150,000 → 신규 0. 칸이 남아서가 아니라 돈이 없어서다.
     """
     wl = {"900001": _entry(name="밸류1", conviction=0.7, fair_low_pct=30.0,
                            metrics={"price": 1000.0}, composite_value=0.5)}
@@ -272,8 +272,8 @@ def test_capital_not_slots_limits_new_entries(tmp_path):
     assert value_trade_cfg(runner.cfg)["max_positions"] is None      # 밸류 칸 상한 없음
     assert runner.risk.max_positions_for("KR") is None               # 계좌 칸 상한도 없음
     for sym in ("000001", "000002", "000003"):
-        store.open_position(sym, "KR", 180, 1000.0, strategy="value",
-                            meta={"source": "value"})                # 각 180,000
+        store.open_position(sym, "KR", 270, 1000.0, strategy="value",
+                            meta={"source": "value"})                # 각 270,000
     summary = runner.run()
     assert summary["markets"]["KR"]["filled"] == 0
     assert runner._market_open_count("KR") == 3
@@ -314,12 +314,12 @@ def test_high_priced_symbol_dropped_before_llm(tmp_path):
 
 
 def test_value_trade_cfg_sleeve_defaults():
-    """슬리브 기본값: 절대 상한 0.60 / 뇌 활주로 0.30 / 종목 수 상한 없음(None)."""
+    """슬리브 기본값: 밸류 절대 상한 없음(sleeve_pct 폐지) / 뇌 예약 0 / 종목 수 상한 없음."""
     cfg = load_config()
     cfg.raw["value_trade"] = {"enabled": True}                  # 값 미지정 → 기본값
     v = value_trade_cfg(cfg)
-    assert v["sleeve_pct"] == 0.60
-    assert v["brain_reserve_pct"] == 0.30
+    assert "sleeve_pct" not in v
+    assert v["brain_reserve_pct"] == 0.0
     assert v["max_positions"] is None
     assert v["review_per_run"] == 10
     assert v["new_entries_per_run"] == 1
@@ -328,16 +328,15 @@ def test_value_trade_cfg_sleeve_defaults():
 
 
 # ── 9) 동적 슬리브(compute_sleeve) ────────────────────────────────
-_SLEEVE_KW = {"sleeve_pct": 0.60, "brain_reserve_pct": 0.30,
+_SLEEVE_KW = {"brain_reserve_pct": 0.30,
               "max_gross_exposure": 0.90}
 
 
-def test_compute_sleeve_brain_idle_uses_absolute_cap():
-    """뇌 유휴 → 절대 상한(base×0.60)까지. 이 설정에선 동적값과 동률이다."""
+def test_compute_sleeve_brain_idle_uses_gross_minus_reserve():
+    """뇌 유휴 + 예약 0.30 → 총노출 0.90 − 예약 0.30 = base×0.60."""
     s = compute_sleeve(**_SLEEVE_KW, base=1_000_000, value_invested=0,
                        brain_invested=0)
-    assert s["budget"] == 600_000.0                             # base×0.60
-    assert s["gross_limit"] - s["brain_reserve"] == 600_000.0   # 동적값과 동률
+    assert s["budget"] == 600_000.0
     assert s["room"] == 600_000.0 and s["base"] == 1_000_000.0
     assert s["brain_reserve"] == 300_000.0 and s["gross_limit"] == 900_000.0
 
@@ -423,12 +422,31 @@ def test_compute_sleeve_heavy_brain_leaves_negative_room():
     assert s["room"] == -10_000.0                               # 잔여 음수 → 러너는 스킵
 
 
-def test_compute_sleeve_absolute_cap_wins_over_dynamic():
-    """절대 상한 우선 — 뇌가 유휴여도 sleeve_pct 를 넘지 않는다."""
-    s = compute_sleeve(sleeve_pct=0.20, brain_reserve_pct=0.30,
-                       max_gross_exposure=0.90, base=1_000_000,
+def test_compute_sleeve_no_absolute_cap_without_reserve():
+    """60% 절대 상한 폐지 — 뇌 예약 0·뇌 유휴면 총노출 한도(base×0.90)까지 쓴다.
+
+    현금 100% 가 아니다: 총노출 한도 밖의 base×0.10 은 항상 남는다.
+    """
+    s = compute_sleeve(brain_reserve_pct=0.0, max_gross_exposure=0.90,
+                       base=1_000_000, value_invested=600_000, brain_invested=0)
+    assert s["budget"] == 900_000.0                             # 60% 를 넘는다
+    assert s["room"] == 300_000.0                               # 60% 보유에서도 진입 여지
+
+
+def test_compute_sleeve_no_reserve_still_deducts_brain_holdings():
+    """뇌 예약이 0 이어도 뇌가 **실제로 보유한** 원가는 밸류 예산에서 빠진다."""
+    s = compute_sleeve(brain_reserve_pct=0.0, max_gross_exposure=0.90,
+                       base=1_000_000, value_invested=0, brain_invested=200_000)
+    assert s["budget"] == 700_000.0
+
+
+def test_compute_sleeve_rejects_legacy_sleeve_pct():
+    """sleeve_pct 인자는 사라졌다 — 남은 호출부가 조용히 상한을 되살리지 못하게."""
+    import pytest
+    with pytest.raises(TypeError):
+        compute_sleeve(sleeve_pct=0.6, brain_reserve_pct=0.0,
+                       max_gross_exposure=0.9, base=1.0,
                        value_invested=0, brain_invested=0)
-    assert s["budget"] == 200_000.0
 
 
 def test_compute_sleeve_zero_base_blocks_entry():
@@ -438,19 +456,19 @@ def test_compute_sleeve_zero_base_blocks_entry():
 
 
 def test_compute_sleeve_none_gross_treated_as_one():
-    s = compute_sleeve(sleeve_pct=0.60, brain_reserve_pct=0.30,
+    s = compute_sleeve(brain_reserve_pct=0.30,
                        max_gross_exposure=None, base=1_000_000,
                        value_invested=0, brain_invested=0)
     assert s["gross_limit"] == 1_000_000.0                      # gross=1.0
-    assert s["budget"] == min(600_000.0, 1_000_000.0 - 300_000.0)
+    assert s["budget"] == 1_000_000.0 - 300_000.0
 
 
 def test_compute_sleeve_matches_live_numbers():
     """슬리브 산식 검산 — 기존 뇌·밸류 포지션이 있을 때 예산·잔여."""
-    s = compute_sleeve(sleeve_pct=0.60, brain_reserve_pct=0.30,
+    s = compute_sleeve(brain_reserve_pct=0.30,
                        max_gross_exposure=0.90, base=994_006,
                        value_invested=95_760, brain_invested=267_500)
-    assert s["budget"] == 596_403.6
+    assert s["budget"] == 596_403.6                             # 894,605.4 − 298,201.8
     assert s["room"] == 500_643.6
 
 
@@ -629,8 +647,8 @@ def _wl3():
 def test_cap_one_keeps_only_top_score(tmp_path):
     """LLM 이 3종 BUY 를 내도 자리가 1개면 **Score 1등만** 체결된다(확신도 아님)."""
     runner, store = _build_runner(tmp_path, _wl3())
-    # 슬리브 600,000 중 350,000 사용 → room 250,000, 최소 티켓 150,000 → 캡 1
-    store.open_position("000001", "KR", 350, 1000.0, strategy="value",
+    # 슬리브 900,000(총노출 90%) 중 650,000 사용 → room 250,000, 최소 티켓 150,000 → 캡 1
+    store.open_position("000001", "KR", 650, 1000.0, strategy="value",
                         meta={"source": "value"})
     summary = runner.run()
     assert summary["markets"]["KR"]["filled"] == 1
@@ -650,8 +668,8 @@ def test_cap_zero_blocks_all_and_charges_no_cooldown(tmp_path):
     """자리가 0이면 전부 보류 — 그리고 그건 종목 탓이 아니므로 벌점도 없다."""
     from src.value_ops import load_cooldown
     runner, store = _build_runner(tmp_path, _wl3())
-    # room 100,000 < 최소 티켓 150,000 → 캡 0(진입 불가, 슬리브는 아직 남음)
-    store.open_position("000001", "KR", 500, 1000.0, strategy="value",
+    # 슬리브 900,000 중 800,000 사용 → room 100,000 < 최소 티켓 150,000 → 캡 0
+    store.open_position("000001", "KR", 800, 1000.0, strategy="value",
                         meta={"source": "value"})
     summary = runner.run()
     assert summary["markets"]["KR"]["filled"] == 0
