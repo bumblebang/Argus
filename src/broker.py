@@ -1429,12 +1429,103 @@ class Broker:
         log.info("[LIVE] 지연 체결 id=%s status=%s — %s %s x%s @ %s (누적 filled=%s)",
                  row.get("order_id"), status, row.get("side"), row.get("symbol"),
                  inc, avg, filled)
-        self._emit_symbol("live_order", row.get("symbol"), {
+        payload = {
             "symbol": row.get("symbol"), "side": row.get("side"), "qty": inc,
             "price": avg, "fee": fee, "order_id": row.get("order_id"),
             "status": status, "limit_price": row.get("price"),
             "reason": row.get("reason") or "", "deferred": True,
-            "filled_qty": filled})
+            "filled_qty": filled}
+        if str(row.get("side") or "").upper() == "SELL" and avg:
+            # 손익은 증분 구간(미반영분)의 실체결가·수수료로 — 누적 VWAP·누적 수수료를
+            # 증분 수량에 곱하면 이미 알린 앞 체결분 수수료까지 이중으로 깎인다.
+            seg = incremental_fill(
+                float(filled or 0.0), float(avg), float(fee or 0.0),
+                float(row.get("applied_qty") or 0.0),
+                float(row.get("applied_notional") or 0.0),
+                float(row.get("applied_fee") or 0.0))
+            if seg is not None:
+                sym = str(row.get("symbol") or "")
+                payload.update(self._sell_pnl_fields(
+                    sym, str(row.get("market") or ""), seg[0], seg[1], seg[2],
+                    None, ledger_applied=False))
+        self._emit_symbol("live_order", row.get("symbol"), payload)
+
+    def _sell_basis(self, symbol: str) -> float | None:
+        """매도 손익 기준 평단 — 원장 보유 평단, 없으면 store 열린 포지션 평단.
+
+        매도는 평단을 바꾸지 않으므로 잔량이 남아 있으면 원장 평단이 곧 기준이다.
+        전량 매도 후 재대사로 원장이 0 이 됐으면 store(아직 미청산 미러)를 본다.
+        """
+        try:
+            pos = self.account.position(symbol)
+            if float(pos.qty or 0) > 1e-9 and float(pos.avg_price or 0) > 0:
+                return float(pos.avg_price)
+        except Exception:
+            pass
+        row = self._store_open_position(symbol)
+        try:
+            avg = float(row["avg_price"]) if row is not None else 0.0
+        except (KeyError, IndexError, TypeError, ValueError):
+            avg = 0.0
+        return avg if avg > 0 else None
+
+    def _store_open_position(self, symbol: str):
+        if self.store is None:
+            return None
+        try:
+            for r in self.store.get_open_positions() or []:
+                if str(r["symbol"]) == str(symbol):
+                    return r
+        except Exception:
+            return None
+        return None
+
+    def _sell_pnl_fields(self, symbol: str, market: str, qty: float, px: float,
+                         fee: float, avg_basis: float | None, *,
+                         ledger_applied: bool) -> dict:
+        """매도 알림용 차익 필드. 기준 평단을 모르면 빈 dict(틀린 숫자보다 없는 게 낫다).
+
+        ledger_applied=False(지연 체결): 원장 반영 전이라 잔량·오늘 실현은 아직 이
+        매도를 모른다 — 틀린 값을 싣지 않도록 둘 다 생략한다.
+
+        pnl 공식은 원장(apply_fill)과 같다: (체결가 − 평단) × 수량 − 수수료·세금.
+        """
+        try:
+            basis = float(avg_basis) if avg_basis is not None else 0.0
+            if basis <= 0:
+                basis = float(self._sell_basis(symbol) or 0.0)
+            qty, px, fee = float(qty), float(px), float(fee or 0.0)
+        except (TypeError, ValueError):
+            return {}
+        if basis <= 0 or qty <= 1e-9 or px <= 0:
+            return {}
+        pnl = (px - basis) * qty - fee
+        out: dict = {
+            "avg_price": round(basis, 4),
+            "pnl": round(pnl, 2),
+            "pnl_pct": round(pnl / (basis * qty) * 100.0, 2),
+            "pnl_fee": round(fee, 2),
+        }
+        if market:
+            out["market"] = market
+        if ledger_applied:
+            try:
+                out["remaining_qty"] = round(
+                    float(self.account.position(symbol).qty or 0.0), 6)
+            except Exception:
+                pass
+        row = self._store_open_position(symbol)
+        try:
+            if row is not None and float(row["opened_at"] or 0) > 0:
+                out["opened_at"] = float(row["opened_at"])
+        except (KeyError, IndexError, TypeError, ValueError):
+            pass
+        if ledger_applied and market:
+            try:
+                out["realized_today"] = round(float(self.account.daily_realized_pnl(market)), 2)
+            except Exception:
+                pass
+        return out
 
     def _settle_or_drop(self, order_id: str, row: dict,
                         filled: float, now: float) -> bool:
@@ -1653,6 +1744,10 @@ class Broker:
             if book_qty > 1e-9 and abs(book_px - float(avg_px)) > 1e-9:
                 payload["incremental_qty"] = book_qty
                 payload["incremental_price"] = book_px
+            if order.side == "SELL":
+                payload.update(self._sell_pnl_fields(
+                    order.symbol, order.market, filled_qty, float(avg_px), fee,
+                    avg_before, ledger_applied=True))
             self._emit("live_order", order, payload)
             # 부분체결은 잔량이 아직 살아 있다 — 레지스트리에 남겨 재발주를 막고
             # 만료 시 취소한다. 지금까지는 성공 반환 후 잔량을 잊었다.

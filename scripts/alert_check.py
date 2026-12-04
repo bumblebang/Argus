@@ -567,16 +567,30 @@ def _ntfy_topic() -> str:
     return env_topic or cfg_topic
 
 
+def _header_safe_title(title: str) -> str:
+    """HTTP 헤더는 latin-1 만 — 한글 제목은 RFC 2047(=?UTF-8?B?…?=)로 싼다.
+
+    ntfy 가 RFC 2047 인코딩 헤더를 풀어 준다. 예전엔 비ASCII 를 '?' 로 치환해
+    'Argus 체결' 이 'Argus ??' 로 보였다. 순수 ASCII 는 그대로 둔다.
+    """
+    t = str(title or "")
+    try:
+        t.encode("ascii")
+        return t
+    except UnicodeEncodeError:
+        import base64
+        return "=?UTF-8?B?" + base64.b64encode(t.encode("utf-8")).decode("ascii") + "?="
+
+
 def _push(title: str, message: str) -> bool:
     """ntfy POST. 2xx 만 성공. 4xx/5xx·예외는 False — 호출측이 dedupe 를 밀면 영구무음."""
     topic = _ntfy_topic()
     if not topic:
         return False
     try:
-        safe_title = title.encode("ascii", "replace").decode("ascii")
         r = requests.post(f"https://ntfy.sh/{topic}",
                           data=message.encode("utf-8"),
-                          headers={"Title": safe_title}, timeout=5)
+                          headers={"Title": _header_safe_title(title)}, timeout=5)
         if 200 <= int(r.status_code) < 300:
             return True
         return False
@@ -688,14 +702,98 @@ def _order_why(p: dict) -> str:
     return raw
 
 
-def _format_live_order_msg(kind: str, symbol: str, p: dict, names: dict[str, str]) -> str:
+def _fnum(v) -> float | None:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f == f else None          # NaN 거름
+
+
+def _is_us(p: dict) -> bool:
+    return str(p.get("market") or "").upper() == "US"
+
+
+def _fmt_qty(v) -> str:
+    f = _fnum(v)
+    if f is None:
+        return "?"
+    return f"{f:,.0f}" if abs(f - round(f)) < 1e-9 else f"{f:,.4f}".rstrip("0").rstrip(".")
+
+
+def _fmt_price(v, us: bool) -> str:
+    f = _fnum(v)
+    if f is None:
+        return "?"
+    if us:
+        return f"${f:,.2f}"
+    return f"{f:,.0f}" if abs(f - round(f)) < 1e-9 else f"{f:,.2f}"
+
+
+def _fmt_money(v, us: bool, *, signed: bool = True) -> str:
+    f = _fnum(v) or 0.0
+    sign = ("+" if f > 0 else "-" if f < 0 else "") if signed else ""
+    a = abs(f)
+    return f"{sign}${a:,.2f}" if us else f"{sign}{a:,.0f}원"
+
+
+def _sell_pnl(p: dict) -> tuple[float, float] | None:
+    """매도 payload 의 (차익, 차익%) — 브로커가 실은 값만 신뢰. 없으면 None."""
+    if str(p.get("side") or "").upper() != "SELL":
+        return None
+    pnl, pct = _fnum(p.get("pnl")), _fnum(p.get("pnl_pct"))
+    if pnl is None or pct is None or _fnum(p.get("avg_price")) in (None, 0.0):
+        return None
+    return pnl, pct
+
+
+def _live_order_title(kind: str, p: dict) -> str:
+    if kind == "live_order":
+        sp = _sell_pnl(p)
+        if sp is not None:
+            return f"Argus 매도 {_fmt_money(sp[0], _is_us(p))} ({sp[1]:+.1f}%)"
+        return "Argus 체결"
+    return "Argus 주문거부" if kind == "live_order_rejected" else "Argus 주문실패"
+
+
+def _sell_pnl_lines(p: dict, ts: float | None) -> list[str]:
+    sp = _sell_pnl(p)
+    if sp is None:
+        return []
+    us = _is_us(p)
+    pnl, pct = sp
+    lines = [f"평단 {_fmt_price(p.get('avg_price'), us)} → 차익 "
+             f"{_fmt_money(pnl, us)} ({pct:+.1f}%)"]
+    fee = _fnum(p.get("pnl_fee"))
+    if fee and fee > 0:
+        lines.append(f"  (수수료·세금 {_fmt_money(fee, us, signed=False)} 차감)")
+    tail = []
+    opened = _fnum(p.get("opened_at"))
+    if opened and ts and ts >= opened:
+        days = int((ts - opened) // 86400)
+        tail.append(f"보유 {days}일" if days >= 1 else "보유 당일")
+    rem = _fnum(p.get("remaining_qty"))
+    if rem is not None:
+        tail.append("전량 청산" if rem <= 1e-9 else f"부분 매도 · 잔여 {_fmt_qty(rem)}주")
+    if tail:
+        lines.append(" · ".join(tail))
+    today = _fnum(p.get("realized_today"))
+    if today is not None:
+        lines.append(f"오늘 실현 {_fmt_money(today, us)}")
+    return lines
+
+
+def _format_live_order_msg(kind: str, symbol: str, p: dict, names: dict[str, str],
+                           ts: float | None = None) -> str:
     name = _display_name(symbol, names)
     why = _order_why(p)
     if kind == "live_order":
         side = str(p.get("side") or "?").upper()
         side_ko = _SIDE_KO.get(side, side)
-        body = (f"[LIVE] {side_ko} {name} x{p.get('qty', '?')} "
-                f"@ {p.get('price', '?')}")
+        body = (f"[LIVE] {side_ko} {name} x{_fmt_qty(p.get('qty'))} "
+                f"@ {_fmt_price(p.get('price'), _is_us(p))}")
+        for line in _sell_pnl_lines(p, ts):
+            body += "\n" + line
     elif kind == "live_order_rejected":
         side = str(p.get("side") or "?").upper()
         side_ko = _SIDE_KO.get(side, side)
@@ -740,9 +838,8 @@ def _push_live_orders(now: float) -> None:
             if float(ts) - float(rej_seen.get(rkey, 0) or 0) < _REJECT_PUSH_COOLDOWN_SEC:
                 advanced_to = max(advanced_to, float(ts))
                 continue
-        msg = _format_live_order_msg(kind, symbol, p, names)
-        title = {"live_order": "Argus 체결",
-                 "live_order_rejected": "Argus 주문거부"}.get(kind, "Argus 주문실패")
+        msg = _format_live_order_msg(kind, symbol, p, names, ts=float(ts))
+        title = _live_order_title(kind, p)
         ok = _push(title, msg)
         if not ok:
             break
