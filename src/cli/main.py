@@ -42,6 +42,7 @@ _COMMANDS: dict[str, str] = {
     "check-cli": "check_cli.py",
     "public": "publish_public.py",
     "shadow-score": "score_shadow_ledger.py",
+    "nav": "nav_report.py",
 }
 
 
@@ -50,7 +51,7 @@ def _help_text() -> str:
     core = "watch doctor bootstrap bridge agent-cycle"
     batch = ("athena value-scan value-fin-backfill value-us-quality-backfill "
              "value-trade market-state baserate earnings-cal macro-cal")
-    ops = "screen watchdog alert-check live-smoke which-claude public shadow-score"
+    ops = "screen watchdog alert-check live-smoke which-claude public shadow-score nav"
     checks = "check-auth check-cli  (또는: doctor --check-auth|--check-cli)"
     return (
         "Argus CLI (Phase 3)\n\n"

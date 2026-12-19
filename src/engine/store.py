@@ -158,6 +158,31 @@ CREATE TABLE IF NOT EXISTS working_orders (
     meta            TEXT                     -- JSON
 );
 CREATE INDEX IF NOT EXISTS idx_working_symbol ON working_orders(symbol);
+-- 0-C 일별 NAV 원장. 장부(book)=KR(KRW)·US(USD). 계산은 src/eval/nav.py.
+-- live 는 마감 후 첫 스냅샷 1회만(INSERT OR IGNORE), backfill·manual 은 덮어쓸 수 있다.
+CREATE TABLE IF NOT EXISTS nav_daily (
+    date            TEXT NOT NULL,           -- 장부 거래일(KR=KST, US=ET 세션일)
+    book            TEXT NOT NULL,           -- KR / US
+    ccy             TEXT NOT NULL,
+    equity          REAL,
+    cash            REAL,
+    mv              REAL,
+    ext_flow        REAL,                    -- 순 외부흐름(입출금·환전). NULL = 조회 실패
+    dividend        REAL,
+    interest        REAL,
+    fee             REAL,
+    realized_pnl    REAL,
+    unrealized_pnl  REAL,
+    gross_exposure  REAL,                    -- mv / equity
+    n_positions     INTEGER,
+    sleeve_mv       TEXT,                    -- JSON (0-D)
+    bench           TEXT,                    -- JSON {"069500": close} 등
+    fx_usdkrw       REAL,
+    source          TEXT NOT NULL,           -- live / backfill / manual
+    note            TEXT,
+    created_at      REAL NOT NULL,
+    PRIMARY KEY (date, book)
+);
 """
 
 
@@ -373,6 +398,61 @@ class Store:
         return row is not None
 
     # ── 이벤트/스냅샷/판단 기록 ───────────────────────────
+    # ── 0-C NAV 원장 ────────────────────────────────────────────
+    _NAV_COLS = ("date", "book", "ccy", "equity", "cash", "mv", "ext_flow", "dividend",
+                 "interest", "fee", "realized_pnl", "unrealized_pnl", "gross_exposure",
+                 "n_positions", "sleeve_mv", "bench", "fx_usdkrw", "source", "note",
+                 "created_at")
+
+    def upsert_nav(self, row: dict, *, replace: bool = False) -> bool:
+        """nav_daily 1행. replace=False 면 이미 있으면 그대로 둔다(live 1회 기록). 반환=썼는지."""
+        vals = []
+        for c in self._NAV_COLS:
+            v = row.get(c)
+            if c in ("sleeve_mv", "bench"):
+                v = _dumps(v) if v else None
+            elif c == "created_at" and v is None:
+                v = time.time()
+            vals.append(v)
+        verb = "INSERT OR REPLACE" if replace else "INSERT OR IGNORE"
+        with self._lock:
+            cur = self.conn.execute(
+                f"{verb} INTO nav_daily({','.join(self._NAV_COLS)})"
+                f" VALUES({','.join('?' * len(self._NAV_COLS))})", vals)
+            self.conn.commit()
+            return cur.rowcount > 0
+
+    def nav_rows(self, book: str | None = None, since: str | None = None) -> list[dict]:
+        """nav_daily → dict 목록(날짜순). bench/sleeve_mv 는 JSON 해제."""
+        q, args = "SELECT * FROM nav_daily WHERE 1=1", []
+        if book:
+            q += " AND book=?"
+            args.append(book)
+        if since:
+            q += " AND date>=?"
+            args.append(since)
+        q += " ORDER BY date, book"
+        with self._lock:
+            try:
+                rows = self.conn.execute(q, args).fetchall()
+            except sqlite3.OperationalError:     # readonly 로 옛 DB 를 열면 테이블이 없다
+                return []
+        out = []
+        for r in rows:
+            d = dict(r)
+            for k in ("bench", "sleeve_mv"):
+                if d.get(k):
+                    try:
+                        d[k] = json.loads(d[k])
+                    except ValueError:
+                        d[k] = None
+            out.append(d)
+        return out
+
+    def last_nav(self, book: str) -> dict | None:
+        rows = self.nav_rows(book)
+        return rows[-1] if rows else None
+
     def log_event(self, kind: str, symbol: str | None = None,
                   payload: dict | None = None, ts: float | None = None) -> int:
         return self._insert(

@@ -273,6 +273,11 @@ class TossGateway:
                 fx_usdkrw=fx_usdkrw, fx_ts=fx_ts,
             )
 
+    def list_transactions_all(self, account_seq, **kw: Any) -> list[dict]:
+        """NAV 기록기 전용 — gateway 락 경유(단일 토큰)."""
+        with self._lock:
+            return self.client.list_transactions_all(account_seq, **kw)
+
     def refresh_market_sessions(self, markets=("KR", "US")) -> dict:
         from ..datasources.market_calendar import refresh_sessions
         with self._lock:
