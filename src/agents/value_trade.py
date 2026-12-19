@@ -132,7 +132,7 @@ def value_trade_cfg(cfg: AppConfig) -> dict:
         "tranches": _parse_tranches(raw.get("tranches")),
         "tranche_min_days": float(raw.get("tranche_min_days", 7)),
         "markets": list(raw.get("markets", ["KR", "US"])),
-        "model": raw.get("model", "fable"),
+        "model": raw.get("model", "claude-opus-5-5"),
         "timeout": int(raw.get("timeout", 600)),
         "windows": dict(raw.get("windows", {"KR": "10:00", "US": "23:00"})),
         # "오늘 나보다 나은 후보가 있었다"는 그 종목에 대한 반증이 아니다 — 퇴짜와

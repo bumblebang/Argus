@@ -87,6 +87,20 @@ def check_claude(cmd: str) -> None:
         _warn("claude", f"설정 경로 없음: {cmd}")
 
 
+def check_model_aliases(raw: dict) -> None:
+    """LLM 모델 키에 별칭(opus·sonnet…) 단독 값이 남아 있으면 경고 — drift 위험(0-B).
+
+    경고만(차단 아님): 기동을 막을 결함은 아니고, 정식 모델 ID 로 고정하면 사라진다.
+    """
+    from src.agents.llm import find_model_aliases
+    hits = find_model_aliases(raw)
+    if not hits:
+        _ok("model-alias", "모든 LLM 모델 키가 정식 ID")
+        return
+    for key, val in hits:
+        _warn("model-alias", f"{key}={val} — 별칭은 CLI 버전 따라 바뀜. 정식 ID(예: claude-sonnet-5-5)로 고정")
+
+
 def check_ops_paths() -> None:
     """Phase 2: 논리 키 resolve 상태 (레거시/신 중 무엇이 잡히는지)."""
     from src import paths as p
@@ -360,6 +374,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cmd = str((raw.get("agents") or {}).get("claude_command") or "claude")
     check_claude(cmd)
+    check_model_aliases(raw)
 
     try:
         check_ops_paths()

@@ -28,7 +28,7 @@ from src.logging_setup import setup_logging, get_logger
 from src.engine.store import Store
 from src.agents.athena import run_batch
 from src.universe_roll import sort_core_by_turnover
-from src.agents.llm import ClaudeCLIClient, MockLLM, claude_lean_for
+from src.agents.llm import ClaudeCLIClient, MockLLM, claude_lean_for, cli_json_output_for
 from src.agents.schemas import DossierLevelOutput, DossierOutput
 from src.datasources.history import fetch_history
 
@@ -117,11 +117,12 @@ def main() -> int:
     else:
         a = cfg.raw.get("agents", {})
         llm = ClaudeCLIClient(command=a.get("claude_command", "claude"),
-                              model=(acfg.get("model") or "sonnet"),
+                              model=(acfg.get("model") or "claude-sonnet-5-5"),
                               timeout=int(acfg.get("timeout", 240)),
                               fallback_model=(a.get("claude_fallback_model") or None),
                               lean=claude_lean_for(a, "athena"),
-                              effort=acfg.get("effort"))
+                              effort=acfg.get("effort"),
+                              json_output=cli_json_output_for(a))
 
     ms = (json.loads((DATA / "market_state.json").read_text(encoding="utf-8"))
           if (DATA / "market_state.json").exists() else {})

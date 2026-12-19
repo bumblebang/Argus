@@ -292,9 +292,14 @@ agents:
   # "claude" = PATH → 없으면 데스크톱 앱 내장 CLI(Claude-Data/…/claude-code/<ver>/<해시>) 자동 탐색.
   # 버전·해시가 박힌 절대경로는 앱 업데이트마다 낡으니 넣지 않는다.
   claude_command: "claude"
-  claude_model: "opus"
-  claude_val_model: "opus"
-  claude_fallback_model: "sonnet"
+  # 모델은 정식 ID 로 고정한다 — 별칭(opus·sonnet)은 CLI 버전 따라 조용히 바뀐다(11-01 sonnet
+  # drift → 사이클 BUY 0건, Athena 약세 소멸). doctor·기동 시 별칭이 남아 있으면 경고.
+  claude_model: "claude-opus-5-5"
+  claude_val_model: "claude-opus-5-5"
+  claude_fallback_model: "claude-sonnet-5-5"
+  # CLI 를 --output-format json 으로 불러 실제 응답 모델·토큰을 결정/도시에 행에 기록(0-B).
+  # 파싱 실패 시 텍스트 경로로 폴백(판단 동작 불변). 응답 모델이 바뀌면 llm_models.json + ntfy.
+  cli_json_output: false
   # 경량 CLI 호출(exp_claude_cli_lean_20261009) — `claude -p` 가 매번 싣는 Claude Code
   # 기본 시스템 프롬프트·도구·MCP·스킬(~48k 토큰)을 빼고 우리 지시문만 시스템 프롬프트로.
   # true(전체) | {brain, value_trade, athena, value_scan, public_brief: bool}. 기본 꺼짐.
@@ -303,8 +308,8 @@ agents:
   # 결정 LLM wake 라우팅: 아래 opus 슬롯·reason 만 opus, 나머지(이벤트·extra·periodic) sonnet. 검증=claude_val_model 고정.
   brain_decision:
     enabled: true
-    opus_model: "opus"
-    sonnet_model: "sonnet"
+    opus_model: "claude-opus-5-5"
+    sonnet_model: "claude-sonnet-5"
     opus_reasons: ["athena_done", "gap_rebound_scan", "nxt_gap_scan"]
     opus_extra_slots:
       KR: ["08:00", "09:00"]
@@ -486,7 +491,7 @@ value_scan:
   weekend_refresh: true
   weekend_max_per_run: 16       # 토 10:00 1회 지도 재감정. 일 없음
   news_per_symbol: 3
-  model: "sonnet"
+  model: "claude-sonnet-5-5"
   timeout: 240
   # S0 주간 재무 백필 — 마지막 리포트가 N일보다 오래되면 스캔 주기에 얹어 실행.
   # 0 이면 비활성(수동 `argus value-fin-backfill` 만).
@@ -533,7 +538,7 @@ value_trade:
   time_stop_days: 120
   tranche_min_days: 7
   markets: ["KR", "US"]
-  model: "fable"
+  model: "claude-opus-5-5"
   timeout: 600
   windows: { KR: "10:00", US: "23:00" }
 
@@ -541,7 +546,7 @@ value_trade:
 public_page:
   enabled: false
   out: "public/index.html"
-  brief_model: "sonnet"
+  brief_model: "claude-sonnet-5-5"
   brief_timeout: 180
   brief_ttl_hours: 20
   publish:

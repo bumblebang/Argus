@@ -68,7 +68,7 @@ from src.agents.pipeline import (CycleRunner, select_backend, build_live_llm,
                                  synth_candles, history_candles_1y, dry_llm_factory,
                                  build_paper_core,
                                  entry_stop_target, sector_map_from_items, gate_sector_map)
-from src.agents.llm import ClaudeCLIClient, claude_lean_for
+from src.agents.llm import ClaudeCLIClient, claude_lean_for, cli_json_output_for
 from src.agents.value_trade import ValueRunner, value_trade_cfg
 from src.broker_sync import (apply_reconcile_from_live,
                              fetch_live_account_data, halt_after_live_sync_failure,
@@ -262,7 +262,8 @@ def _build_value_worker(cfg, gateway, store, broker, risk, args) -> BrainWorker 
                                   model=vt["model"], timeout=vt["timeout"],
                                   fallback_model=(acfg.get("claude_fallback_model") or None),
                                   error_dump_path="data/value_trade_cli_error.json",
-                                  lean=claude_lean_for(acfg, "value_trade"))
+                                  lean=claude_lean_for(acfg, "value_trade"),
+                                  json_output=cli_json_output_for(acfg))
         # 검증 LLM: 브레인의 val 구성 방식(claude_val_model, 독립 티어). 미설정이면 결정과 공유.
         val_model = acfg.get("claude_val_model")
         val_llm = dec_llm
@@ -674,6 +675,19 @@ def _build_edgar_watcher(cfg, store, brain,
         trading_sessions=trading_sessions_from_raw(cfg.raw))
 
 
+
+def _warn_model_aliases(raw: dict, store) -> None:
+    """기동 시 LLM 모델 키 별칭 점검(0-B) — 경고 로그 + 이벤트. 실패는 무시."""
+    try:
+        from src.agents.llm import find_model_aliases
+        hits = find_model_aliases(raw)
+        if hits:
+            log.warning("LLM 모델 별칭 사용 중(drift 위험): %s",
+                        ", ".join(f"{k}={v}" for k, v in hits))
+            store.log_event("llm_model_alias", None, {"aliases": dict(hits)})
+    except Exception as e:  # 점검이 기동을 막지 않게
+        log.debug("모델 별칭 점검 실패: %s", e)
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true", help="1틱만 실행하고 결과 출력")
@@ -740,6 +754,7 @@ def main() -> int:
     run_cfg = cfg.raw.get("run", {})
     wcfg = cfg.raw.get("watch", {})
     store = Store(run_cfg.get("db_path", "data/bot.db"))
+    _warn_model_aliases(cfg.raw, store)
     gateway = TossGateway.from_config(cfg, store=store)
     _bind_core_rankings(gateway)
     markets = cfg.run.get("trade_markets", ["KR", "US"])
