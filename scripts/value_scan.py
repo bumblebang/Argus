@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.config import load_config, ROOT
 from src.logging_setup import setup_logging, get_logger
-from src.agents.llm import ClaudeCLIClient, MockLLM, claude_lean_for
+from src.agents.llm import ClaudeCLIClient, MockLLM, claude_lean_for, cli_json_output_for
 from src.agents.schemas import ValueDossier
 from src.value_scan import run_scan
 from src import paths as _paths
@@ -78,11 +78,12 @@ def main() -> int:
     else:
         a = cfg.raw.get("agents", {})
         llm = ClaudeCLIClient(command=a.get("claude_command", "claude"),
-                              model=(vcfg.get("model") or "sonnet"),
+                              model=(vcfg.get("model") or "claude-sonnet-5-5"),
                               timeout=int(vcfg.get("timeout", 240)),
                               fallback_model=(a.get("claude_fallback_model") or None),
                               error_dump_path="data/value_scan_cli_error.json",
-                              lean=claude_lean_for(a, "value_scan"))
+                              lean=claude_lean_for(a, "value_scan"),
+                              json_output=cli_json_output_for(a))
 
     scan_kw = {}
     if args.dry:

@@ -21,7 +21,7 @@ from ..risk_gate import RiskGate, warn_capital_coverage
 from ..sector_taxonomy import normalize_sector
 from ..broker import Broker
 from ..datasources.earnings import dday_of
-from .llm import claude_lean_for
+from .llm import claude_lean_for, cli_json_output_for
 from . import (LLMClient, ClaudeCLIClient, MockLLM,
                FileInboxLLM,
                DecisionOutput, ValidationOutput, Proposal, ValidationVerdict)
@@ -474,6 +474,7 @@ def build_live_llm(cfg: AppConfig, *, use_cli: bool, subscription: bool,
                                timeout=int(a.get("claude_timeout", 120)),
                                fallback_model=(a.get("claude_fallback_model") or None),
                                cursor_bridge=bridge, lean=claude_lean_for(a, "brain"),
+                               json_output=cli_json_output_for(a),
                                **opts)
     return LLMClient(model=(model_override or a.get("model", "claude-opus-4-8")),
                      api_key=api_key, subscription=subscription,
@@ -494,7 +495,7 @@ def build_brain_llm_factories(cfg: AppConfig, *, use_cli: bool, subscription: bo
     opus_m = (bcfg.get("opus_model")
               or (acfg.get("claude_model") if use_cli else acfg.get("model")))
     sonnet_m = (bcfg.get("sonnet_model")
-                or acfg.get("claude_fallback_model") or "sonnet")
+                or acfg.get("claude_fallback_model") or "claude-sonnet-5-5")
     val_model = (acfg.get("claude_val_model") if use_cli
                  else acfg.get("val_model")) or opus_m
 

@@ -162,6 +162,14 @@ def claude_lean_for(agents_cfg: dict | None, component: str) -> bool:
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
 
+def cli_json_output_for(agents_cfg: dict | None) -> bool:
+    """agents.cli_json_output — CLI 를 --output-format json 으로 불러 실제 응답 모델·토큰 기록(0-B).
+
+    기본 off. 켜도 파싱 실패 시 텍스트 경로로 폴백하므로 판단 동작은 같다.
+    """
+    return bool((agents_cfg or {}).get("cli_json_output", False))
+
+
 def normalize_effort(value: Any) -> str | None:
     """config 의 effort 값 → CLI `--effort` 인자. 비면 None(CLI 기본값).
 
@@ -493,6 +501,132 @@ class FileInboxLLM:
             f"cursor_bridge 타임아웃({self.timeout_sec}s) schema={schema_name}: {last}")
 
 
+# ── --output-format json 응답 파싱 (0-B) ─────────────────────────────
+# 2.1.353 실측: {"type":"result","subtype":"success","is_error":false,"result":"<본문>",
+#   "modelUsage":{"claude-sonnet-5-5":{...,"canonicalModel":"claude-sonnet-5-5"}},
+#   "usage":{"input_tokens":..,"output_tokens":..,"cache_read_input_tokens":..,
+#            "cache_creation_input_tokens":..}, "duration_ms":.., "total_cost_usd":..}
+MODEL_ALIASES = frozenset({"opus", "sonnet", "haiku", "fable", "default", "best"})
+
+
+def parse_cli_json(stdout: str) -> dict | None:
+    """CLI JSON 응답 → {text, is_error, model_resolved, usage}. JSON 이 아니면 None.
+
+    본문(result)이 없으면 None — 호출부는 원문 텍스트 경로로 폴백한다(동작 불변).
+    """
+    s = (stdout or "").strip()
+    if not s.startswith("{"):
+        return None
+    try:
+        env = json.loads(s)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(env, dict) or not isinstance(env.get("result"), str):
+        return None
+    mu = env.get("modelUsage") if isinstance(env.get("modelUsage"), dict) else {}
+    resolved = None
+    if mu:
+        # 여러 모델이 섞이면(내부 보조 호출) 출력 토큰이 가장 많은 쪽이 본 응답 모델.
+        def _out(item):
+            v = item[1] if isinstance(item[1], dict) else {}
+            return float(v.get("outputTokens") or 0)
+        name, info = max(mu.items(), key=_out)
+        resolved = (info.get("canonicalModel") if isinstance(info, dict) else None) or name
+    u = env.get("usage") if isinstance(env.get("usage"), dict) else {}
+    usage = {
+        "tokens_in": u.get("input_tokens"),
+        "tokens_out": u.get("output_tokens"),
+        "cache_read": u.get("cache_read_input_tokens"),
+        "cache_creation": u.get("cache_creation_input_tokens"),
+        "duration_ms": env.get("duration_ms"),
+        "cost_usd": env.get("total_cost_usd"),
+    }
+    return {
+        "text": env["result"],
+        "is_error": bool(env.get("is_error")) or env.get("subtype") not in (None, "success"),
+        "model_resolved": str(resolved) if resolved else None,
+        "usage": {k: v for k, v in usage.items() if v is not None},
+    }
+
+
+def _llm_models_path() -> Path:
+    return _paths.data_root() / "data" / "state" / "llm_models.json"
+
+
+def note_resolved_model(model_cfg: str | None, resolved: str | None, *,
+                        path: Path | None = None, now: float | None = None,
+                        notify: bool = True) -> str | None:
+    """설정 모델 문자열이 가리키는 실제 모델을 기록하고, 바뀌었으면 직전 값을 반환.
+
+    별칭 drift(설정은 그대로인데 응답 모델이 바뀜) 감시용. 첫 관측은 None.
+    I/O 실패는 삼킨다 — 기록이 매매/판단 경로를 막으면 안 된다.
+    """
+    if not resolved:
+        return None
+    key = model_cfg or "default"
+    p = path or _llm_models_path()
+    try:
+        state = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+        if not isinstance(state, dict):
+            state = {}
+    except (OSError, ValueError):
+        state = {}
+    cur = state.get(key) if isinstance(state.get(key), dict) else {}
+    prev = cur.get("resolved")
+    t = time.time() if now is None else now
+    if prev == resolved:
+        if t - float(cur.get("seen_at") or 0) < 3600:
+            return None     # 같은 값 — 시간당 1회만 갱신(디스크 쓰기 절약)
+        changed = None
+    else:
+        changed = prev
+    hist = list(cur.get("history") or [])
+    if changed:
+        hist.append({"from": prev, "to": resolved, "ts": t})
+    state[key] = {"resolved": resolved, "seen_at": t, "history": hist[-20:]}
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_json(p, state)
+    except OSError:
+        pass
+    if changed:
+        log.warning("LLM 모델 drift: 설정=%s 응답모델 %s → %s", key, prev, resolved)
+        if notify:
+            _ntfy("Argus LLM model drift", f"config={key}: {prev} -> {resolved}")
+    return changed
+
+
+def _ntfy(title: str, body: str) -> None:
+    """NTFY_TOPIC 있을 때만 단발 알림. 실패는 무시."""
+    topic = (os.getenv("NTFY_TOPIC") or "").strip()
+    if not topic:
+        return
+    try:
+        import requests
+        requests.post(f"https://ntfy.sh/{topic}", data=body.encode("utf-8"),
+                      headers={"Title": title}, timeout=5)
+    except Exception:
+        pass
+
+
+def find_model_aliases(cfg_raw: dict | None, *, _prefix: str = "") -> list[tuple[str, str]]:
+    """config 안의 `*model` 키 중 별칭 단독 값(opus·sonnet…) → [(키경로, 값)].
+
+    별칭은 CLI 버전에 따라 가리키는 모델이 조용히 바뀐다(11-01 sonnet drift 사고).
+    """
+    out: list[tuple[str, str]] = []
+    if not isinstance(cfg_raw, dict):
+        return out
+    for k, v in cfg_raw.items():
+        path = f"{_prefix}{k}"
+        if isinstance(v, dict):
+            out += find_model_aliases(v, _prefix=path + ".")
+        elif isinstance(v, str) and str(k).endswith("model") \
+                and v.strip().lower() in MODEL_ALIASES:
+            out.append((path, v))
+    return out
+
+
 class ClaudeCLIClient:
     """`claude` CLI(Claude Code) 를 호출하는 백엔드 — API 크레딧 대신 구독을 사용.
 
@@ -514,7 +648,8 @@ class ClaudeCLIClient:
                  bridge_armed_max_age_sec: float = 90.0,
                  lean: bool = False,
                  lean_dir: str | Path = "data/llm_lean",
-                 effort: str | None = None):
+                 effort: str | None = None,
+                 json_output: bool = False):
         self._command_cfg = command
         self.command = resolve_claude_command(command)
         if self.command != command:
@@ -540,6 +675,12 @@ class ClaudeCLIClient:
         # 추론 강도(--effort). None 이면 CLI 기본값 — CLI 버전 따라 조용히 바뀔 수 있어
         # 판정 품질이 effort 에 민감한 컴포넌트(Athena 등)는 config 로 명시한다.
         self.effort = normalize_effort(effort)
+        # 0-B: --output-format json → 실제 응답 모델·토큰 기록. 파싱 실패 시 텍스트 경로.
+        self.json_output = bool(json_output)
+        self.last_model_resolved: str | None = None
+        self.last_usage: dict = {}
+        self.last_prompt_rev: str | None = None
+        self.last_called_at: float | None = None
         self.lean = bool(lean)
         self.lean_dir = Path(lean_dir)
         if self.lean and self.cwd is None:
@@ -567,6 +708,8 @@ class ClaudeCLIClient:
                 a += ["--effort", self.effort]
             if self.lean:
                 a += list(LEAN_ARGS)
+            if self.json_output:
+                a += ["--output-format", "json"]
             a += self.extra_args
             a += list(extra)
             return a
@@ -601,26 +744,62 @@ class ClaudeCLIClient:
             # 원인이 stderr 대신 stdout 으로 오는 경우가 많다(사용량 한도·로그인 만료 등) → 둘 다
             # 싣는다. stderr 만 쓰면 2.1.33x 의 "login on this machine has ended" 경고가 stdout 의
             # "Login expired" 를 가려 인증 만료가 일반 실패로 분류됐다(2026-12-01 사고).
-            detail = " | ".join(x for x in ((proc.stdout or "").strip(),
-                                            (proc.stderr or "").strip()) if x)
-            if self.error_dump_path is not None:
-                try:  # 데몬 진단용 전체 덤프(폴백 전 '주모델' 실패 원인이 남는다)
-                    self.error_dump_path.write_text(json.dumps(
-                        {"ts": time.time(), "rc": proc.returncode, "model": model,
-                         "stdout": (proc.stdout or "")[:3000], "stderr": (proc.stderr or "")[:3000]},
-                        ensure_ascii=False, indent=2), encoding="utf-8")
-                except OSError:
-                    pass
+            # JSON 모드면 본문(result)을 앞에 둔다 — 원문도 그대로 이어 붙여 한도·인증
+            # 마커 판별(is_usage_limit·AUTH_MARKERS)이 텍스트 모드와 같은 결과를 내게 한다.
+            parsed = parse_cli_json(proc.stdout) if self.json_output else None
+            parts = ((parsed["text"].strip() if parsed else ""),
+                     (proc.stdout or "").strip(), (proc.stderr or "").strip())
+            detail = " | ".join(x for x in parts if x)
+            self._dump_error(proc, model)
             raise ClaudeCLIError(
                 f"claude CLI 오류(rc={proc.returncode}): {detail[:600] or '(빈 출력)'}",
                 rc=proc.returncode)
-        return proc.stdout
+        self._last_parsed = None
+        if not self.json_output:
+            return proc.stdout
+        parsed = parse_cli_json(proc.stdout)
+        if parsed is None:
+            log.debug("claude CLI JSON 파싱 실패 — 텍스트 경로로 폴백")
+            return proc.stdout
+        if parsed["is_error"]:
+            detail = " | ".join(x for x in (parsed["text"].strip(),
+                                            (proc.stderr or "").strip()) if x)
+            self._dump_error(proc, model)
+            raise ClaudeCLIError(f"claude CLI 오류(is_error): {detail[:600] or '(빈 출력)'}",
+                                 rc="is_error")
+        self._last_parsed = parsed
+        return parsed["text"]
+
+    def _dump_error(self, proc, model: str | None) -> None:
+        """데몬 진단용 전체 덤프(폴백 전 '주모델' 실패 원인이 남는다)."""
+        if self.error_dump_path is None:
+            return
+        try:
+            self.error_dump_path.write_text(json.dumps(
+                {"ts": time.time(), "rc": proc.returncode, "model": model,
+                 "stdout": (proc.stdout or "")[:3000], "stderr": (proc.stderr or "")[:3000]},
+                ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _record_call(self, model: str | None) -> None:
+        """직전 성공 호출의 실제 응답 모델·토큰을 노출하고 drift 를 기록한다."""
+        parsed = getattr(self, "_last_parsed", None)
+        if not parsed:
+            return
+        self.last_model_resolved = parsed.get("model_resolved")
+        self.last_usage = dict(parsed.get("usage") or {})
+        try:
+            note_resolved_model(model, self.last_model_resolved)
+        except Exception as e:  # 기록 실패가 판단을 막지 않게
+            log.debug("모델 drift 기록 실패: %s", e)
 
     def _run(self, prompt: str, extra: Sequence[str] = ()) -> str:
         try:
             out = self._invoke(prompt, self.model, extra)
             self.last_model = self.model
             self.used_fallback = False
+            self._record_call(self.model)
             return out
         except ClaudeCLIError as e:
             if self.fallback_model and self.fallback_model != self.model:
@@ -629,6 +808,7 @@ class ClaudeCLIClient:
                 out = self._invoke(prompt, self.fallback_model, extra)
                 self.last_model = self.fallback_model
                 self.used_fallback = True
+                self._record_call(self.fallback_model)
                 return out
             raise
 
@@ -640,8 +820,14 @@ class ClaudeCLIClient:
         return Path(d) if d is not None else None
 
     def structured(self, system: str, user: str, schema: Type[T]) -> T:
+        import hashlib
         last = ""
         self.last_source = None
+        # 호출마다 초기화 — 직전 호출 값이 이번 결과에 묻어 기록되지 않게.
+        self.last_model_resolved = None
+        self.last_usage = {}
+        self.last_prompt_rev = hashlib.sha256((system or "").encode("utf-8")).hexdigest()[:12]
+        self.last_called_at = time.time()
         try:
             for attempt in range(2):
                 if self.lean:

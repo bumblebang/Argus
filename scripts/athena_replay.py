@@ -89,7 +89,7 @@ def _llm(cfg_raw: dict, *, dry: bool, lean: bool = False):
     OUT.mkdir(parents=True, exist_ok=True)
     return ar.usage_cli_client(
         ClaudeCLIClient, command=a.get("claude_command", "claude"),
-        model=(acfg.get("model") or "sonnet"), timeout=int(acfg.get("timeout", 240)),
+        model=(acfg.get("model") or "claude-sonnet-5-5"), timeout=int(acfg.get("timeout", 240)),
         fallback_model=None, error_dump_path=OUT / "cli_error.json",
         lean=lean, lean_dir=OUT / "llm_lean")
 

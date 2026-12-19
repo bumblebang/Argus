@@ -520,19 +520,24 @@ def select_symbols(cfg, store, market: str, limit: int | None = None, *,
 
 
 def _stance_llm_meta(llm, mode: str, prev_row) -> dict:
-    """evidence 에 남길 stance 생성 LLM 정보: llm_model·llm_effort·llm_fallback.
+    """evidence 에 남길 stance 생성 LLM 정보: llm_model·llm_effort·llm_fallback
+    (+ 0-B: llm_model_resolved = CLI JSON 응답의 실제 모델, 켜져 있을 때만).
 
     full = 이번 호출(폴백이 쓰였으면 폴백 모델). level_only = 직전 full 값 승계(없으면 생략).
     """
+    keys = ("llm_model", "llm_effort", "llm_fallback", "llm_model_resolved")
     if mode != "full":
         if not prev_row:
             return {}
         prev = _parse_evidence(prev_row)
-        return {k: prev[k] for k in ("llm_model", "llm_effort", "llm_fallback") if k in prev}
+        return {k: prev[k] for k in keys if k in prev}
     meta = {"llm_model": getattr(llm, "last_model", None) or getattr(llm, "model", None),
             "llm_effort": getattr(llm, "effort", None)}
     if getattr(llm, "used_fallback", False):
         meta["llm_fallback"] = True
+    resolved = getattr(llm, "last_model_resolved", None)
+    if isinstance(resolved, str) and resolved:
+        meta["llm_model_resolved"] = resolved
     return meta
 
 

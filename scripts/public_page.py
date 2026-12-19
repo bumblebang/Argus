@@ -124,7 +124,7 @@ def public_cfg() -> dict:
     return {
         "enabled": bool(raw.get("enabled", True)),
         "out": str(raw.get("out") or DEFAULT_OUT),
-        "brief_model": str(raw.get("brief_model") or "sonnet"),
+        "brief_model": str(raw.get("brief_model") or "claude-sonnet-5-5"),
         "brief_timeout": int(raw.get("brief_timeout", 180)),
         "brief_ttl_hours": float(raw.get("brief_ttl_hours", BRIEF_TTL_HOURS)),
     }

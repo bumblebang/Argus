@@ -34,6 +34,17 @@ def llm_meta(llm: Any) -> dict:
         fb = getattr(llm, "fallback_model", None)
         if fb:
             out["fallback_model"] = str(fb)
+    # 0-B: 실제 응답 모델·추론 강도·토큰 (cli_json_output 켜진 CLI 백엔드만 채워진다).
+    # epoch 는 설정 모델 기준을 유지한다 — resolved 는 drift 사후 분리용 기록.
+    resolved = getattr(llm, "last_model_resolved", None)
+    if isinstance(resolved, str) and resolved:
+        out["model_resolved"] = resolved
+    effort = getattr(llm, "effort", None)
+    if isinstance(effort, str) and effort:
+        out["effort"] = effort
+    usage = getattr(llm, "last_usage", None)
+    if isinstance(usage, dict) and usage:
+        out["usage"] = dict(usage)
     return out
 
 

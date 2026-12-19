@@ -32,6 +32,19 @@ log = get_logger("value_scan")
 STANCE_HISTORY_NAME = "value_stance_history.jsonl"
 
 
+def _llm_info(llm) -> dict:
+    """도시에 행에 남길 LLM 정체성(0-B): 설정 모델·실제 응답 모델·프롬프트 판본·폴백."""
+    info = {}
+    for key, attr in (("model_cfg", "last_model"), ("model_resolved", "last_model_resolved"),
+                      ("prompt_rev", "last_prompt_rev"), ("effort", "effort")):
+        v = getattr(llm, attr, None)
+        if isinstance(v, str) and v:
+            info[key] = v
+    if getattr(llm, "used_fallback", False) is True:
+        info["fallback"] = True
+    return info
+
+
 def _append_stance_history(path: Path, row: dict) -> None:
     try:
         with open(path, "a", encoding="utf-8") as f:
@@ -803,6 +816,9 @@ def run_scan(cfg, llm, *, limit: int | None = None,
             "thesis": out.thesis, "risks": out.risks, "evidence": out.evidence,
             "metrics": metrics,
         }
+        llm_info = _llm_info(llm)
+        if llm_info:
+            entry["llm"] = llm_info
         if prior.get("first_seen_at") is not None:
             entry["first_seen_at"] = prior["first_seen_at"]
         if prior.get("left_undervalued_at") is not None:
@@ -822,6 +838,7 @@ def run_scan(cfg, llm, *, limit: int | None = None,
             "ts": entry["ts"], "symbol": sym, "market": c["market"],
             "stance": out.stance, "conviction": out.conviction,
             "price": metrics.get("price"), "score": metrics.get("score"),
+            **({"llm": llm_info} if llm_info else {}),
         })
         done += 1
         log.info("[value][%s] %s (conv %.2f): %s",
