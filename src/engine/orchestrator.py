@@ -361,7 +361,7 @@ def _start_session_refresher(gateway, markets, interval_sec: float = 1800,
     return stop
 
 
-def _start_account_refresher(gateway, cfg) -> threading.Event | None:
+def _start_account_refresher(gateway, cfg, store=None) -> threading.Event | None:
     """실계좌 스냅샷을 주기 조회(기본 300s)해 data/account_snapshot.json 에 캐시하는
     가벼운 데몬 스레드. gateway.client(단일 토큰)로만 조회 — 대시보드는 이 캐시만 읽는다
     (토큰 충돌 방지). 라이브/페이퍼 무관하게 client 가 있으면 띄운다(관제용 조회).
@@ -390,12 +390,23 @@ def _start_account_refresher(gateway, cfg) -> threading.Event | None:
                     fx_rate, fx_ts = read_fx_usdkrw(ms)
             except (OSError, ValueError, TypeError):
                 pass
-            save_snapshot(gateway.fetch_account_snapshot(
+            snap = gateway.fetch_account_snapshot(
                 account_seq, markets=markets,
                 fx_usdkrw=fx_rate, fx_ts=fx_ts,
-            ))
+            )
+            save_snapshot(snap)
         except Exception as e:
             log.warning("자산 스냅샷 조회 오류(무시, 마지막 캐시 유지): %s", e)
+            return
+        # 0-C: 장부별 마감 후 첫 스냅샷이면 nav_daily 1행(관측 전용, 실패는 내부에서 삼킴).
+        if store is not None:
+            try:
+                from src.eval.nav_recorder import maybe_record_nav
+                maybe_record_nav(
+                    store, snap, cfg_raw=cfg.raw, markets=markets,
+                    list_tx=lambda **kw: gateway.list_transactions_all(account_seq, **kw))
+            except Exception as e:
+                log.warning("NAV 기록 오류(무시): %s", e)
 
     _once()  # 시작 시 1회 즉시(대시보드가 곧바로 실계좌를 보게)
 
@@ -980,7 +991,7 @@ def run_from_args(args) -> int:
     # 실계좌 자산 스냅샷 갱신기 — gateway.client(단일 토큰)로 5분마다 매수여력+보유를 떠
     # data/account_snapshot.json 에 캐시한다. 대시보드가 이 캐시만 읽어 자산 관제 패널을
     # 그린다(대시보드는 TossClient 직접호출 금지). 조회·표시 전용(주문 로직 무영향).
-    account_stop = _start_account_refresher(gateway, cfg)
+    account_stop = _start_account_refresher(gateway, cfg, store=store)
     if account_stop:
         _snap_sec = float(wcfg.get("account_snapshot_sec", 300))
         log.info("자산 스냅샷=on(%.0f분) — 실계좌 매수여력+보유 캐시", _snap_sec / 60)

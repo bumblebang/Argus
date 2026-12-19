@@ -48,6 +48,7 @@ EP = {
     "stocks":       ("GET",    "/api/v1/stocks"),
     "warnings":     ("GET",    "/api/v1/stocks/{symbol}/warnings"),
     "rankings":     ("GET",    "/api/v1/rankings"),
+    "transactions": ("GET",    "/api/v1/transactions"),
 }
 
 # EP key -> rate limit 그룹 (BASIC tier 는 그룹별 TPS 가 다름). engine.ratelimit 참조.
@@ -70,6 +71,7 @@ EP_GROUP = {
     "stocks":       "STOCK",
     "warnings":     "STOCK",
     "rankings":     "RANKING",
+    "transactions": "TRANSACTION",
 }
 
 _CCY = {"KR": "KRW", "US": "USD"}  # 시장 -> 통화
@@ -498,6 +500,47 @@ class TossClient:
             return {"orders": res, "nextCursor": None, "hasNext": False}
         # 빈 본문(None) 등은 '주문 0건' 이 아니다 — orders 키 없이 돌려 호출측이 미확인 처리.
         return {}
+
+    def list_transactions(self, account_seq: int | str, *,
+                          types: list[str] | tuple[str, ...] | None = None,
+                          date_from: str | None = None, date_to: str | None = None,
+                          cursor: str | None = None, limit: int | None = 100) -> dict:
+        """GET /api/v1/transactions — 거래내역 1페이지(v1.2.32, 그룹 TRANSACTION).
+
+        반환 {transactions:[...], nextCursor, hasNext}. from/to 는 **결제일** 기준 KST 날짜.
+        금액은 부호 없는 문자열 — 방향은 transactionType·isCancellation 으로 판정(eval.nav).
+        """
+        params: dict[str, Any] = {}
+        if types:
+            params["transactionTypes"] = ",".join(types)
+        if date_from:
+            params["from"] = date_from
+        if date_to:
+            params["to"] = date_to
+        if cursor:
+            params["cursor"] = cursor
+        if limit:
+            params["limit"] = int(limit)
+        res = self._request("transactions", params=params, account_seq=account_seq)
+        return res if isinstance(res, dict) else {}
+
+    def list_transactions_all(self, account_seq: int | str, *, max_pages: int = 20,
+                              **kw: Any) -> list[dict]:
+        """list_transactions 를 hasNext 가 끝날 때까지(최대 max_pages) 이어 받는다.
+
+        페이지 상한에 걸리면 RuntimeError — 잘린 목록으로 흐름을 계산하면 NAV 가 틀린다.
+        """
+        out: list[dict] = []
+        cursor = None
+        for _ in range(max_pages):
+            res = self.list_transactions(account_seq, cursor=cursor, **kw)
+            out.extend(res.get("transactions") or [])
+            if not res.get("hasNext"):
+                return out
+            cursor = res.get("nextCursor")
+            if not cursor:
+                return out
+        raise RuntimeError(f"거래내역 페이지 상한({max_pages}) 초과 — 기간을 줄여 다시 조회")
 
     def get_order(self, account_seq: int | str, order_id: str) -> dict:
         """GET /api/v1/orders/{order_id} — 단건 주문 조회(체결 대사용).

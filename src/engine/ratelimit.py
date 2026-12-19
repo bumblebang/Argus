@@ -24,6 +24,7 @@ BASIC_TIER_TPS: dict[str, float] = {
     "RANKING": 3,          # /api/v1/rankings (스펙 그룹). 보수 상한
     "ORDER": 6,            # 09:00~09:10 은 3 (장초반 보수치는 호출측에서 조정)
     "ORDER_HISTORY": 5,
+    "TRANSACTION": 2,      # /api/v1/transactions (v1.2.32). NAV 일 1~2회 조회라 보수 상한
 }
 
 

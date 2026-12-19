@@ -543,6 +543,13 @@ value_trade:
   windows: { KR: "10:00", US: "23:00" }
 
 # 기본 기동 경로가 아님. 켜려면 docs 를 보고 enabled 를 true 로.
+# 0-C 일별 NAV 원장 — 계좌 스냅샷 갱신 직후 장부별 마감 후 1회 nav_daily 적재(관측 전용).
+# KR 20:10 KST 이후 / US 17:00 ET 이후. 흐름은 /transactions(입출금·환전·배당·이자·수수료).
+nav:
+  enabled: true
+  bench: { KR: "069500", US: "SPY" }
+  risk_free_annual: 0.0           # 샤프용 연 무위험수익률(소수). 예: CD91 3.0% → 0.03
+
 public_page:
   enabled: false
   out: "public/index.html"
