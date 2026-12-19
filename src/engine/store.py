@@ -183,6 +183,21 @@ CREATE TABLE IF NOT EXISTS nav_daily (
     created_at      REAL NOT NULL,
     PRIMARY KEY (date, book)
 );
+-- 0-D 슬리브(트랙) 일별 손익. sleeve = value/brain/close_scan/other + 대사용 income/residual.
+-- 장부·날짜별 Σpnl = NAV 변화 − 외부흐름 (계산: src/eval/sleeves.py).
+CREATE TABLE IF NOT EXISTS sleeve_daily (
+    date            TEXT NOT NULL,
+    book            TEXT NOT NULL,
+    sleeve          TEXT NOT NULL,
+    pnl             REAL,                    -- 평가 변화 + 매매 현금(장부 통화)
+    realized        REAL,                    -- 그날 매도분 실현손익(이동평균 원가)
+    cost_basis      REAL,                    -- 마감 시 보유 원가
+    mv              REAL,                    -- 마감 시 평가액
+    n               INTEGER,                 -- 마감 시 보유 종목 수
+    source          TEXT NOT NULL,
+    created_at      REAL NOT NULL,
+    PRIMARY KEY (date, book, sleeve)
+);
 """
 
 
@@ -448,6 +463,38 @@ class Store:
                         d[k] = None
             out.append(d)
         return out
+
+    _SLEEVE_COLS = ("date", "book", "sleeve", "pnl", "realized", "cost_basis", "mv", "n",
+                    "source", "created_at")
+
+    def upsert_sleeves(self, rows: list[dict]) -> int:
+        """sleeve_daily 덮어쓰기(재계산 가능한 파생값). 반환=쓴 행 수."""
+        now = time.time()
+        vals = [tuple(r.get(c) if not (c == "created_at" and r.get(c) is None) else now
+                      for c in self._SLEEVE_COLS) for r in rows]
+        if not vals:
+            return 0
+        with self._lock:
+            self.conn.executemany(
+                f"INSERT OR REPLACE INTO sleeve_daily({','.join(self._SLEEVE_COLS)})"
+                f" VALUES({','.join('?' * len(self._SLEEVE_COLS))})", vals)
+            self.conn.commit()
+        return len(vals)
+
+    def sleeve_rows(self, book: str | None = None, since: str | None = None) -> list[dict]:
+        q, args = "SELECT * FROM sleeve_daily WHERE 1=1", []
+        if book:
+            q += " AND book=?"
+            args.append(book)
+        if since:
+            q += " AND date>=?"
+            args.append(since)
+        q += " ORDER BY date, book, sleeve"
+        with self._lock:
+            try:
+                return [dict(r) for r in self.conn.execute(q, args).fetchall()]
+            except sqlite3.OperationalError:
+                return []
 
     def last_nav(self, book: str) -> dict | None:
         rows = self.nav_rows(book)
