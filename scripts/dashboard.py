@@ -1661,6 +1661,7 @@ def _gather() -> dict:
     data["base_rates"] = _read_base_rates()
     data["snapshot"] = _read_snapshot(fx=fx)
     data["live_mode"] = _read_live_mode()
+    data["perf"] = _read_perf()
     data["risk_control"] = _risk_control_meta(data.get("paper"))
     try:
         data["bench_chart"] = _equity_vs_kospi(
@@ -3385,10 +3386,187 @@ def _gate_postmortem_html(pm: dict | None) -> str:
     return "".join(p)
 
 
+def _read_perf() -> dict | None:
+    """0-F 성과(NAV·슬리브·신호). 실패해도 대시보드는 그대로."""
+    try:
+        import yaml
+        from src.dashboard_perf import gather_perf
+        from src.engine.store import Store
+        raw = yaml.safe_load(CONFIG.read_text(encoding="utf-8")) or {}
+        return gather_perf(Store(DB, readonly=True), ROOT / "data", raw)
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"{type(e).__name__}: {e}"}
+
+
+def _pp(v, nd: int = 2) -> str:
+    """비율 → 부호 있는 % 문자열 + 색 클래스."""
+    if v is None:
+        return "<span class=muted>–</span>"
+    cls = "pos" if v >= 0 else "neg"
+    return f"<span class={cls}>{v * 100:+.{nd}f}%</span>"
+
+
+def _curve_svg(curve: list[dict], w: int = 460, h: int = 120) -> str:
+    pts = [c for c in curve if c.get("twr") is not None]
+    if len(pts) < 2:
+        return "<span class=muted>곡선 데이터 부족</span>"
+    vals = [c["twr"] for c in pts] + [c["bench"] for c in pts if c.get("bench") is not None] + [0.0]
+    lo, hi = min(vals), max(vals)
+    span = (hi - lo) or 1e-9
+    def x(i): return 4 + i * (w - 8) / (len(pts) - 1)
+    def y(v): return 6 + (hi - v) * (h - 12) / span
+    def poly(key, color, width):
+        seg = [f"{x(i):.1f},{y(c[key]):.1f}" for i, c in enumerate(pts) if c.get(key) is not None]
+        return (f"<polyline fill=none stroke='{color}' stroke-width='{width}' points='{' '.join(seg)}'/>"
+                if len(seg) >= 2 else "")
+    zero = f"<line x1=0 x2={w} y1={y(0):.1f} y2={y(0):.1f} stroke='#2a3242' stroke-dasharray='3 3'/>"
+    return (f"<svg viewBox='0 0 {w} {h}' width='100%' height='{h}' preserveAspectRatio=none>"
+            f"{zero}{poly('bench', '#8b94a3', 1.5)}{poly('twr', '#5aa9ff', 2.2)}</svg>")
+
+
+_SIG_STATUS = {"effective": ("유효", "#3ddc84"), "harmful": ("역효과", "#ff5c63"),
+               "inconclusive": ("판단 보류", "#8b94a3"), "no_data": ("데이터 없음", "#4b5563")}
+_SLEEVE_KO = {"value": "밸류", "brain": "뇌", "close_scan": "close_scan", "other": "기타",
+              "income": "배당·이자"}
+
+
+def _sleeve_bars(s: dict, s_m1: dict) -> str:
+    keys = [k for k in ("value", "brain", "close_scan", "other", "income") if k in s]
+    if not keys:
+        return "<span class=muted>슬리브 데이터 없음 — argus nav-backfill --sleeves --apply</span>"
+    mx = max(abs((s[k].get("contrib") or 0)) for k in keys) or 1e-9
+    rows = []
+    for k in keys:
+        c = s[k].get("contrib") or 0.0
+        wpct = abs(c) / mx * 48
+        color = "#3ddc84" if c >= 0 else "#ff5c63"
+        bar = (f"<div style='position:relative;height:10px;background:#1b2130;border-radius:3px'>"
+               f"<div style='position:absolute;top:0;height:10px;{'left:50%' if c >= 0 else f'right:50%'};"
+               f"width:{wpct:.1f}%;background:{color};border-radius:3px'></div>"
+               f"<div style='position:absolute;left:50%;top:-2px;height:14px;border-left:1px solid #3a4356'></div></div>")
+        m1 = (s_m1.get(k) or {}).get("contrib")
+        roc = s[k].get("return_on_capital")
+        rows.append(f"<tr><td style='width:84px'>{_SLEEVE_KO[k]}</td><td>{bar}</td>"
+                    f"<td class=mono style='text-align:right'>{_pp(c)}</td>"
+                    f"<td class=mono style='text-align:right'>{_pp(m1)}</td>"
+                    f"<td class=mono style='text-align:right'>{_pp(roc, 1) if k != 'income' else ''}</td></tr>")
+    return ("<table><tr><th>슬리브</th><th>누적 기여(%p)</th><th style='text-align:right'>누적</th>"
+            "<th style='text-align:right'>최근 30일</th><th style='text-align:right'>원가 대비</th></tr>"
+            + "".join(rows) + "</table>")
+
+
+def _vol_s(v) -> str:
+    return "–" if v is None else f"{v * 100:.1f}%"
+
+
+def _perf_strip_html(d: dict) -> str:
+    """탭 위 한 줄 — TOTAL·KR·US 누적 TWR vs 지수."""
+    pf = d.get("perf") or {}
+    nav = pf.get("nav") or {}
+    if not nav or not (nav.get("TOTAL") or {}).get("last"):
+        return ""
+    items = []
+    for b in ("TOTAL", "KR", "US"):
+        x = nav.get(b) or {}
+        s = x.get("summary") or {}
+        if not s.get("n_days"):
+            continue
+        bench = f" <span class=muted>vs 지수</span> {_pp(s.get('bench'))}" if s.get("bench") is not None else ""
+        items.append(f"<b>{b}</b> {_pp(s.get('twr'))}{bench} <span class=muted>· 1주</span> {_pp(x['w1']['twr'])}")
+    first = (nav.get("TOTAL") or {}).get("first") or "-"
+    last = (nav.get("TOTAL") or {}).get("last") or "-"
+    return (f"<div class=panel style='margin-top:12px;font-size:13px'>"
+            f"<span class=muted>성과 {first}~{last} · 시간가중</span> &nbsp; "
+            + " &nbsp;│&nbsp; ".join(items) + "</div>")
+
+
+def _perf_card_html(d: dict) -> str:
+    """0-F 성과 카드 — NAV(TWR·지수·노출 매칭 초과·MDD) · 곡선 · 슬리브 기여 · 신호 상태."""
+    pf = d.get("perf") or {}
+    if pf.get("error"):
+        return f"<div class=panel><span class=muted>성과 카드 오류: {escape(pf['error'])}</span></div>"
+    nav = pf.get("nav") or {}
+    if not nav or not any((nav.get(b) or {}).get("last") for b in ("KR", "US")):
+        return ("<div class=panel><span class=muted>NAV 원장이 비어 있음 — "
+                "argus nav-backfill --sleeves --apply 로 채우거나 장 마감 후 첫 기록을 기다리세요.</span></div>")
+    p = ["<div class=panel style='margin-bottom:16px'>",
+         "<div style='display:flex;justify-content:space-between;align-items:baseline'>"
+         "<b>성과 · 일별 NAV 원장</b>"
+         f"<span class=muted style='font-size:12px'>{escape(str((nav.get('TOTAL') or {}).get('first') or '-'))} ~ "
+         f"{escape(str((nav.get('TOTAL') or {}).get('last') or '-'))} · 시간가중(TWR) · 입출금 제외</span></div>",
+         "<table style='margin-top:10px'><tr><th>장부</th><th>누적</th><th>지수</th><th>지수 대비</th>"
+         "<th>노출 매칭 초과</th><th>1주</th><th>1개월</th><th>최대낙폭</th><th>변동성</th>"
+         "<th>샤프</th><th>노출</th></tr>"]
+    for b in ("TOTAL", "KR", "US"):
+        x = nav.get(b) or {}
+        s = x.get("summary") or {}
+        if not s.get("n_days"):
+            continue
+        sh = "–" if s.get("sharpe") is None else f"{s['sharpe']:.2f}"
+        expo = x.get("exposure")
+        p.append(f"<tr><td><b>{b}</b>{' <small class=muted>' + escape(str(x.get('bench_symbol'))) + '</small>' if b != 'TOTAL' else ''}</td>"
+                 f"<td class=mono>{_pp(s.get('twr'))}</td><td class=mono>{_pp(s.get('bench'))}</td>"
+                 f"<td class=mono>{_pp(s.get('excess'))}</td>"
+                 f"<td class=mono>{_pp(s.get('exposure_matched_excess'))}</td>"
+                 f"<td class=mono>{_pp(x['w1']['twr'])}</td><td class=mono>{_pp(x['m1']['twr'])}</td>"
+                 f"<td class=mono>{_pp(s.get('max_drawdown'))}</td>"
+                 f"<td class=mono>{_vol_s(s.get('vol_annual'))}</td>"
+                 f"<td class=mono>{sh}</td>"
+                 f"<td class=mono>{'–' if expo is None else f'{expo*100:.0f}%'}</td></tr>")
+    p.append("</table>")
+    p.append("<div class=muted style='font-size:11px;margin-top:4px'>노출 매칭 초과 = 그날 주식 비중만큼 "
+             "지수를 들었을 때보다 얼마나 나았나(현금 효과 제거). 파랑=계좌, 회색=지수.</div>")
+    p.append("<div style='display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px'>")
+    for b in ("KR", "US"):
+        x = nav.get(b) or {}
+        p.append(f"<div><div class=muted style='font-size:12px'>{b} 누적 vs {escape(str(x.get('bench_symbol') or ''))}</div>"
+                 f"{_curve_svg(x.get('curve') or [])}</div>")
+    p.append("</div>")
+    sl, sl_m1 = pf.get("sleeves") or {}, pf.get("sleeves_m1") or {}
+    p.append("<div style='display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px'>")
+    for b in ("KR", "US"):
+        s = sl.get(b) or {}
+        rng = s.get("_range") or ["-", "-"]
+        res = (s.get("_check") or {}).get("max_abs_residual")
+        res_s = "" if res is None else f" · 대사 잔차 최대 {res:,.2f}"
+        p.append(f"<div><div class=muted style='font-size:12px'>{b} 슬리브 기여 ({rng[0]}~{rng[1]}{res_s})</div>"
+                 f"{_sleeve_bars(s, sl_m1.get(b) or {})}</div>")
+    p.append("</div>")
+    sig = pf.get("signals") or {}
+    rows = sig.get("rows") or []
+    p.append(f"<div style='margin-top:14px'><div class=muted style='font-size:12px'>신호 레지스트리 "
+             f"({escape(str(sig.get('today') or '미실행'))} · 지수 대비 20일 초과 스프레드, 종목 부트스트랩 95% CI)</div>")
+    if not rows:
+        p.append("<span class=muted>argus signals 를 한 번 돌리면 표시됩니다.</span>")
+    else:
+        p.append("<table><tr><th>신호</th><th>시장</th><th>비교</th><th>n</th><th>스프레드</th>"
+                 "<th>95% CI</th><th>최근 60일</th><th>상태</th></tr>")
+        for r in rows:
+            lab, color = _SIG_STATUS.get(r.get("status"), (str(r.get("status")), "#8b94a3"))
+            ci = r.get("ci95")
+            sp = r.get("spread_pp")
+            rec = r.get("recent60")
+            p.append(f"<tr title='{escape(str(r.get('note') or ''))}'><td>{escape(r['id'])}</td>"
+                     f"<td>{escape(str(r['market']))}</td><td>{escape(str(r.get('name') or ''))}</td>"
+                     f"<td class=mono>{r.get('n_treat') if r.get('n_treat') is not None else '–'}/"
+                     f"{r.get('n_base') if r.get('n_base') is not None else '–'}</td>"
+                     f"<td class=mono>{'–' if sp is None else f'{sp:+.2f}'}</td>"
+                     f"<td class=mono>{'–' if not ci else f'[{ci[0]:+.2f}, {ci[1]:+.2f}]'}</td>"
+                     f"<td class=mono>{'–' if rec is None else f'{rec:+.2f}'}</td>"
+                     f"<td><span style='color:{color};font-weight:600'>{lab}</span></td></tr>")
+        p.append("</table>")
+    p.append("</div></div>")
+    return "".join(p)
+
+
 def _perf_html(d: dict) -> str:
     t = d.get("trades")
     names = d.get("names", {})
     p = ['<div class="tabpage page-perf">']
+    try:
+        p.append(_perf_card_html(d))
+    except Exception as e:  # noqa: BLE001 — 성과 카드 오류가 탭을 막지 않게
+        p.append(f"<div class=panel><span class=muted>성과 카드 오류: {escape(str(e))}</span></div>")
     if not t or (t.get("n", 0) == 0 and not t.get("closed")):
         # store 기준: 청산 없어도 카드는 0으로 보여줄 수 있음
         if not t:
@@ -4127,6 +4305,10 @@ def render(d: dict) -> str:
         parts.append(_asset_html(d))
     except Exception as e:  # 자산 패널 오류가 대시보드를 막지 않게
         parts.append(f"<div class=asset><span class=muted>자산 패널 오류: {escape(str(e))}</span></div>")
+    try:
+        parts.append(_perf_strip_html(d))
+    except Exception:  # noqa: BLE001
+        pass
     # 탭 — 기본 checked 는 오늘. head 의 data-tab + 직후 스크립트가 저장된 탭으로 덮어쓴다.
     parts.append('<div class=tabs>')
     parts.append('<input type=radio name=tab id=t-today checked>')
