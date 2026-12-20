@@ -61,6 +61,9 @@ def load_qty_anchors(store, since_ts: float) -> list[tuple[float, dict]]:
     return out
 
 
+HIST_MAX_AGE_H = 6   # fetch_history 캐시는 기본 무기한 — 오래된 캐시(예: 몇 달 전 일봉)를 막는다
+
+
 def _series(df) -> dict:
     if df is None or len(df) == 0:
         return {}
@@ -91,7 +94,10 @@ def main(argv: list[str] | None = None) -> int:
     from src.eval import nav as N
     from src.eval import nav_backfill as B
     from src.eval.nav_recorder import nav_cfg
-    from src.datasources.history import fetch_history
+    from src.datasources.history import fetch_history as _fetch
+
+    def fetch_history(sym, **kw):
+        return _fetch(sym, max_age_hours=HIST_MAX_AGE_H, **kw)
     from src.market_hours import HOLIDAYS
 
     cfg = load_config(root / "config.yaml")
@@ -175,6 +181,10 @@ def main(argv: list[str] | None = None) -> int:
         closes = {bench_sym: bench}
         for s in sorted(syms):
             closes[s] = _series(fetch_history(s, interval="1d", range_="1y", market=book))
+        stale = sorted(s for s, ser in closes.items()
+                       if dates and (s in qty_now or s == bench_sym) and (not ser or max(ser) < dates[-1]))
+        if stale:
+            print(f"    [경고] 마지막 복원일({dates[-1]})까지 종가가 없는 종목(직전 종가 이월): {', '.join(stale)}")
         rows = B.reconstruct(book, dates, effs, cash_now=cash_now, qty_now=qty_now, now_ts=now_ts,
                              closes=closes, bench_symbol=bench_sym, fx=fx_series)
         noted = [r for r in rows if r.get("note") and r["note"] != "baseline"]
