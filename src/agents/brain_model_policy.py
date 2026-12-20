@@ -30,7 +30,14 @@ def brain_decision_cfg(agents_cfg: dict | None) -> dict:
         "opus_reasons": reasons,
         "opus_extra_slots": extra,
         "new_buys": new_buys_mode(raw.get("new_buys")),
+        "challenger": _challenger(raw.get("challenger")),
     }
+
+
+def _challenger(v) -> str | None:
+    """1-B 도전자 프롬프트 id(b1) — 미지원·빈 값은 None(A/B 꺼짐)."""
+    from .brain_challenger import challenger_id
+    return challenger_id(v)
 
 
 NEW_BUYS_MODES = ("live", "shadow")

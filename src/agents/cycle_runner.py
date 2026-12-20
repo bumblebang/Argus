@@ -706,7 +706,10 @@ class CycleRunner:
         if conv_sz and self.store:
             from ..calibration import sizing_enabled
             conv_sz = sizing_enabled(self.store, configured=True)
-        res = run_cycle(context_json=context, decision_agent=DecisionAgent(llm),
+        from .brain_challenger import make_decision_agent
+        arm, cid = self._ab_arm(agents_cfg)
+        res = run_cycle(context_json=context,
+                        decision_agent=make_decision_agent(llm, arm, cid),
                         validation_agent=ValidationAgent(val_llm, min_conviction=self.brain_min_conv),
                         broker=self.broker, risk=self.risk, price_lookup=price_lookup,
                         journal_path=self.journal_path,
@@ -743,6 +746,33 @@ class CycleRunner:
                               cfg=self.cfg.raw)
         self.sync_store_positions(res)
         return res
+
+    def _ab_arm(self, agents_cfg: dict) -> tuple[str | None, str | None]:
+        """1-B 그림자 A/B 배정 → (arm, challenger_id). 꺼져 있으면 (None, None).
+
+        뇌 신규 매수 동결(new_buys=shadow) **이고** challenger 가 지정됐을 때만 켠다 —
+        동결을 풀면 자동으로 A(현 뇌)만 써서 검증 안 된 프롬프트가 실매수를 내지 않는다.
+        사이클마다 교대. 재시작 시 직전 cycle 이벤트의 arm 을 이어받는다.
+        """
+        from .brain_model_policy import brain_decision_cfg
+        from .brain_challenger import next_arm
+        bcfg = brain_decision_cfg(agents_cfg)
+        cid = bcfg.get("challenger")
+        if bcfg.get("new_buys") != "shadow" or not cid:
+            return None, None
+        last = getattr(self, "_last_arm", None)
+        if last is None and self.store:
+            try:
+                import json as _json
+                rows = self.store.recent_events("cycle", 0.0, limit=1)
+                if rows:
+                    pl = _json.loads(rows[0]["payload"] or "{}")
+                    last = ((pl.get("manager") or {}).get("arm"))
+            except Exception:
+                last = None
+        arm = next_arm(last)
+        self._last_arm = arm
+        return arm, cid
 
     @staticmethod
     def _new_buys_mode(agents_cfg: dict) -> str:

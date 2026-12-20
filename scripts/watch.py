@@ -185,6 +185,9 @@ def _build_brain(cfg, gateway, store, args, broker, risk, universe_fn=None,
         _raw_nb = ((cfg.raw.get("agents") or {}).get("brain_decision") or {}).get("new_buys")
         if _nb == "shadow":
             log.warning("뇌 신규매수=그림자(동결) — BUY 는 집행하지 않고 shadow_positions 에만 기록")
+            if llm_meta.get("challenger"):
+                log.warning("뇌 그림자 A/B 켜짐 — 사이클 교대 A(현 뇌)/B(도전자 %s)",
+                            llm_meta["challenger"])
         elif _raw_nb not in (None, "", "live"):
             log.warning("agents.brain_decision.new_buys=%r 미지원 → live(집행)로 동작", _raw_nb)
     runner = CycleRunner(cfg, llm_factory=llm_factory, fetch_candles=fetch, store=store,
