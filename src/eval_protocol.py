@@ -199,13 +199,17 @@ def apply_kill_rules(*, metrics: dict[str, Any], n: int | None = None,
             if fn(val_f, thr):
                 new_status = "kill"
                 reason = f"{metric} {val_f} {kill.get('op')} {thr} (n={obs_n})"
-            elif exp.get("status") in ("registered", "running", "shadow_only"):
-                new_status = "pass"
+            else:
                 reason = f"{metric} {val_f} not {kill.get('op')} {thr} (n={obs_n})"
+                if exp.get("status") in ("registered", "running", "shadow_only"):
+                    new_status = "pass"
         if new_status and new_status != exp.get("status"):
             exp["status"] = new_status
             exp["status_reason"] = reason
             changed.append(dict(exp))
+        elif reason:
+            # 상태가 그대로여도 근거는 최신 지표로 — 첫 판정(n=41) 문구에 멈춰 있던 결함(12-19).
+            exp["status_reason"] = reason
     if dirty:                       # 상태 전이 없이 표본·지표만 갱신돼도 남긴다
         save_registry(reg, path)
     return changed
