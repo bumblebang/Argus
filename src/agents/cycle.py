@@ -519,12 +519,18 @@ def _manager_of(decision_agent, validation_agent) -> dict:
     if not val_prompt:
         from . import validation_agent as _va
         val_prompt = getattr(_va, "SYSTEM", "") or ""
-    return manager_snapshot(
+    snap = manager_snapshot(
         decision_llm=getattr(decision_agent, "llm", None),
         validation_llm=getattr(validation_agent, "llm", None),
         decision_prompt=dec_prompt,
         validation_prompt=val_prompt,
     )
+    arm = getattr(decision_agent, "AB_ARM", None)   # 1-B 그림자 A/B(A=현 뇌, B=도전자)
+    if arm:
+        snap["arm"] = arm
+        if getattr(decision_agent, "cid", None):
+            snap["challenger"] = decision_agent.cid
+    return snap
 
 
 def _is_live_pending(res) -> bool:
