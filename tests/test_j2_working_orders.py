@@ -8,10 +8,21 @@
 """
 import time
 
+import pytest
+
 from src.broker import Broker
 from src.engine.store import Store
 from src.paper_account import PaperAccount
 from src.risk_gate import Order, RiskGate
+
+
+@pytest.fixture(autouse=True)
+def _no_call_auction_hold(monkeypatch):
+    """placed_at 을 time.time() 기준으로 잡는 테스트가 KR 동시호가 창(08:30~09:00·15:20~15:30)에
+    돌면 TTL 취소가 의도대로 보류돼 그 시간대에만 실패했다(12-20 15:2x 재현). 동시호가 보류
+    자체는 tests/test_deferred_buy_fill.py::test_call_auction_hold_windows 가 검증한다."""
+    import src.broker as broker_mod
+    monkeypatch.setattr(broker_mod, "_call_auction_hold_until", lambda market, placed_at: None)
 
 
 def _gate(tmp_path):
