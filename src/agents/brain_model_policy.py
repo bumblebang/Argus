@@ -29,7 +29,20 @@ def brain_decision_cfg(agents_cfg: dict | None) -> dict:
         "sonnet_model": raw.get("sonnet_model"),
         "opus_reasons": reasons,
         "opus_extra_slots": extra,
+        "new_buys": new_buys_mode(raw.get("new_buys")),
     }
+
+
+NEW_BUYS_MODES = ("live", "shadow")
+
+
+def new_buys_mode(v) -> str:
+    """뇌 신규 BUY 집행 모드. live=집행(기본), shadow=집행 없이 그림자 기록(1-A 동결).
+
+    오타·미지원 값은 기본(live)으로 두되 기동 로그에 그대로 찍혀 눈에 띄게 한다.
+    """
+    s = str(v or "live").strip().lower()
+    return s if s in NEW_BUYS_MODES else "live"
 
 
 def _reason_parts(wake: dict | None) -> list[str]:

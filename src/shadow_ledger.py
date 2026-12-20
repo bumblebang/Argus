@@ -19,6 +19,7 @@ KST = timezone(timedelta(hours=9))
 # v1: hard block만. armed/gap_armed/no_price/arm_skipped 제외.
 SHADOW_BLOCK_STATUSES = frozenset({
     "vetoed", "gate_rejected", "gap_rejected", "no_dossier", "buy_blocked",
+    "frozen",          # 뇌 신규 매수 동결(1-A) — 승인됐지만 집행하지 않은 BUY
 })
 # v1.1: 미체결 대기 — horizon/실체결/해제 시 채점
 SHADOW_SOFT_STATUSES = frozenset({"armed", "gap_armed"})
@@ -64,6 +65,8 @@ def reason_bucket(st: str, reason: str, concerns: list | None) -> str:
         return "브로커:매수가드"
     if st == "no_dossier":
         return "코드:no_dossier"
+    if st == "frozen":
+        return "뇌:동결"
     return st
 
 

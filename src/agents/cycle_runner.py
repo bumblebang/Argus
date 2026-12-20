@@ -732,7 +732,8 @@ class CycleRunner:
                         store=self.store,
                         wake_reason=wake_reason,
                         day_enabled=day_on,
-                        entry_plan_fn=(self._proposal_entry_plan if self.store else None))
+                        entry_plan_fn=(self._proposal_entry_plan if self.store else None),
+                        new_buys=self._new_buys_mode(agents_cfg))
         self._record(res)
         if self.store:
             from ..shadow_ledger import book_blocked, book_soft_pending
@@ -742,6 +743,12 @@ class CycleRunner:
                               cfg=self.cfg.raw)
         self.sync_store_positions(res)
         return res
+
+    @staticmethod
+    def _new_buys_mode(agents_cfg: dict) -> str:
+        """config agents.brain_decision.new_buys → 'live' | 'shadow'."""
+        from .brain_model_policy import brain_decision_cfg
+        return brain_decision_cfg(agents_cfg)["new_buys"]
 
     def _arm_conviction_sizing(self, agents_cfg: dict) -> bool:
         """즉시체결 경로와 동일: config on + sizing_enabled(calibration flat)."""

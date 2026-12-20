@@ -255,6 +255,7 @@ _EXEC_FLOW = {
     "gap_rejected": ("fl-cut", "무효화로 진입 거부"),
     "gate_rejected": ("fl-cut", "리스크게이트 거부"),
     "no_dossier": ("fl-cut", "도씨에 없어 차단"),
+    "frozen": ("fl-wait", "뇌 동결 · 그림자 기록"),
     "arm_skipped": ("fl-cut", "대기 등록 실패"),
     "no_price": ("fl-cut", "가격 없어 스킵"),
 }
@@ -3322,7 +3323,7 @@ def _sleeve_ko(sleeve: str | None) -> str:
 def _shadow_status_ko(st: str | None) -> str:
     m = {"armed": "진입대기", "gap_armed": "갭 진입대기",
          "vetoed": "검증거부", "gate_rejected": "게이트", "gap_rejected": "갭거부",
-         "buy_blocked": "매수차단", "no_dossier": "무도시에"}
+         "buy_blocked": "매수차단", "no_dossier": "무도시에", "frozen": "뇌동결"}
     return m.get(str(st or ""), st or "–")
 
 

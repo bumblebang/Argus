@@ -181,6 +181,12 @@ def _build_brain(cfg, gateway, store, args, broker, risk, universe_fn=None,
                  "cli(구독)" if use_cli else ("api-key" if api_key else "api-oauth"),
                  llm_meta["decision_opus"], llm_meta["decision_sonnet"],
                  llm_meta["validation"])
+        _nb = llm_meta.get("new_buys", "live")
+        _raw_nb = ((cfg.raw.get("agents") or {}).get("brain_decision") or {}).get("new_buys")
+        if _nb == "shadow":
+            log.warning("뇌 신규매수=그림자(동결) — BUY 는 집행하지 않고 shadow_positions 에만 기록")
+        elif _raw_nb not in (None, "", "live"):
+            log.warning("agents.brain_decision.new_buys=%r 미지원 → live(집행)로 동작", _raw_nb)
     runner = CycleRunner(cfg, llm_factory=llm_factory, fetch_candles=fetch, store=store,
                          broker=broker, risk=risk, val_llm_factory=val_llm_factory,
                          decision_llm_fn=decision_llm_fn,
