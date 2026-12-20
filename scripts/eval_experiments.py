@@ -62,7 +62,16 @@ def main() -> int:
     for h in floor_hits:
         print(f"[하한] {h}")
 
-    lines = dedupe_daily(alert_lines(result, floor_hits),
+    sig_lines: list[str] = []
+    try:                            # 0-E 신호 레지스트리 — 실패해도 실험 채점은 그대로
+        from src.eval.signals import build_and_save
+        _, sig_lines = build_and_save(store, DATA, cfg.raw)
+        for ln in sig_lines:
+            print(f"[신호] {ln}")
+    except Exception as e:  # noqa: BLE001
+        print(f"[신호] 레지스트리 실패: {type(e).__name__}: {e}")
+
+    lines = dedupe_daily(alert_lines(result, floor_hits) + sig_lines,
                          DATA / "eval_experiments_push_state.json")
     if lines and not args.no_push:
         ok = _push("Argus eval", "\n".join(lines), cfg.raw)

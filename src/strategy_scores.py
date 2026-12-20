@@ -87,6 +87,24 @@ def _atomic_write(payload: dict, path: Path) -> None:
     os.replace(tmp, path)
 
 
+HISTORY_NAME = "strategy_scores_history.jsonl"
+
+
+def _append_history(payload: dict, path: Path) -> None:
+    """갱신마다 종목별 best 만 한 줄 — 0-E strategy.fit 이 '그 시점' best 를 알 수 있게.
+
+    최신 스냅샷만 덮어쓰던 구조라 과거 시점 best 를 복원할 수 없었다(12-20).
+    """
+    try:
+        best = {s: (r or {}).get("best") for s, r in (payload.get("symbols") or {}).items()
+                if (r or {}).get("best")}
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"asof": payload.get("asof"), "best": best},
+                               ensure_ascii=False) + "\n")
+    except OSError as e:
+        log.warning("strategy_scores 이력 기록 실패: %s", e)
+
+
 def _universe_symbols(universe: dict | None) -> set[str]:
     out: set[str] = set()
     for items in (universe or {}).values():
@@ -158,6 +176,7 @@ def refresh_strategy_scores(
             log.info("strategy_scores prune %d→%d (유니버스 밖 제거)", before, len(scores))
     payload = {"asof": now_fn(), "symbols": scores}
     _atomic_write(payload, out_path)
+    _append_history(payload, out_path.with_name(HISTORY_NAME))
     log.info("strategy_scores %d종목 저장 (실패/스킵 %d) -> %s", n_ok, n_fail, out_path)
     return scores
 
