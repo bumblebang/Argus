@@ -71,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     for ln in lines:
         print("[ntfy]", ln)
     if not args.no_push:
-        ok = _push("Argus 주간 리포트", "\n".join(lines), cfg.raw)
+        ok = _push("Argus weekly report", "\n".join(lines), cfg.raw)   # 헤더는 latin-1 만 — 한글 제목은 전송 예외
         print(f"푸시 {'OK' if ok else '실패/토픽없음'}")
     return 0
 
