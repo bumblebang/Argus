@@ -150,7 +150,8 @@ def run_cycle(*, context_json: str, decision_agent, validation_agent, broker, ri
               sell_block_fn=None,
               resolve_price_fn=None,
               day_enabled: bool = True,
-              entry_plan_fn=None) -> CycleResult:
+              entry_plan_fn=None,
+              new_buys: str = "live") -> CycleResult:
     """결정→검증→집행. 데이트레(horizon='day') BUY 는 즉시 체결 대신 arm_fn 으로 라우팅.
 
     arm_fn(proposal, price)->bool 이 주어지면 day BUY 는 진입대기(armed)로 등록하고
@@ -174,6 +175,10 @@ def run_cycle(*, context_json: str, decision_agent, validation_agent, broker, ri
 
     day_enabled=False 면 horizon=day BUY 는 진입대기·즉시매수 없이 status='day_disabled'.
     arm_fn 만 빼면 day BUY 가 도시에 면제 경로로 흘러 즉시 매수되므로 별도 차단이 필요하다.
+
+    new_buys='shadow' 면 검증을 통과한 BUY 를 주문·진입대기(armed) 없이 status='frozen'
+    으로만 기록한다(뇌 신규 매수 동결, 1-A). 그림자 원장이 이 행을 '뇌:동결' 로 채점한다.
+    SELL·보유 관리는 그대로. 기본 'live' — 밸류 경로는 이 인자를 넘기지 않는다.
 
     entry_plan_fn(proposal)->dict|None 이 주어지면 BUY 주문에 진입 계획을 실어 보낸다
     (라이브 working_orders meta). 접수는 됐지만 폴링 창 안에 안 채워진 주문(종가
@@ -293,6 +298,13 @@ def run_cycle(*, context_json: str, decision_agent, validation_agent, broker, ri
                 executed.append({"symbol": p.symbol, "action": "BUY",
                                  "status": "day_disabled",
                                  "reason": "데이 트랙 꺼짐(day_track.enabled=false)"})
+                continue
+
+            # 뇌 신규 매수 동결(1-A): 집행·진입대기 없이 그림자로만. close_scan·갭 진입대기도
+            # 이 아래 경로라 함께 막힌다. 매도·보유 관리는 위에서 이미 분기돼 영향 없음.
+            if p.side == "BUY" and new_buys == "shadow":
+                executed.append({"symbol": p.symbol, "action": "BUY", "status": "frozen",
+                                 "reason": "뇌 신규 매수 동결 — 그림자 기록"})
                 continue
 
             # 데이트레 BUY: 코드 자율 진입(armed). 뇌는 종목/전략/파라미터만 배정.

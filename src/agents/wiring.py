@@ -511,6 +511,7 @@ def build_brain_llm_factories(cfg: AppConfig, *, use_cli: bool, subscription: bo
     llm_factory = lambda cands: dec_opus
     val_llm_factory = lambda cands: val_llm
     meta = {"decision_opus": opus_m, "decision_sonnet": sonnet_m,
-            "validation": val_model, "tier_routing": bcfg.get("enabled", True)}
+            "validation": val_model, "tier_routing": bcfg.get("enabled", True),
+            "new_buys": bcfg.get("new_buys", "live")}
     return llm_factory, val_llm_factory, decision_llm_fn, meta
 
