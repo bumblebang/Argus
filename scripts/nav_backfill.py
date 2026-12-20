@@ -3,6 +3,7 @@
   argus nav-backfill                      # dry-run: 검증표만(기준점 오차·보유 대조), 쓰기 없음
   argus nav-backfill --apply              # nav_daily 에 source=backfill 로 기록(live 행은 보존)
   argus nav-backfill --tx-file data/nav_backfill_tx.json   # 저장된 거래내역 재사용(API 미호출)
+  argus nav-backfill --sleeves            # 0-D 슬리브(밸류·뇌·close_scan·기타) 기여 + 대사
 
 현재 실계좌(data/account_snapshot.json)를 기준으로 거래내역을 되감는다(src/eval/nav_backfill).
 --root 는 다른 체크아웃(개발 worktree)에서 운영 데이터·.env·토큰 캐시를 쓰기 위한 옵션이다 —
@@ -60,6 +61,9 @@ def load_qty_anchors(store, since_ts: float) -> list[tuple[float, dict]]:
     return out
 
 
+HIST_MAX_AGE_H = 6   # fetch_history 캐시는 기본 무기한 — 오래된 캐시(예: 몇 달 전 일봉)를 막는다
+
+
 def _series(df) -> dict:
     if df is None or len(df) == 0:
         return {}
@@ -73,6 +77,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tx-file", default=None, help="저장된 거래내역 JSON(없으면 API 조회 후 저장)")
     ap.add_argument("--root", default=None, help="운영 체크아웃 경로(데이터·.env·토큰 캐시)")
     ap.add_argument("--books", default="KR,US")
+    ap.add_argument("--sleeves", action="store_true", help="슬리브 기여 계산(--apply 시 sleeve_daily 기록)")
     args = ap.parse_args(argv)
 
     root = Path(args.root).resolve() if args.root else ROOT
@@ -89,7 +94,10 @@ def main(argv: list[str] | None = None) -> int:
     from src.eval import nav as N
     from src.eval import nav_backfill as B
     from src.eval.nav_recorder import nav_cfg
-    from src.datasources.history import fetch_history
+    from src.datasources.history import fetch_history as _fetch
+
+    def fetch_history(sym, **kw):
+        return _fetch(sym, max_age_hours=HIST_MAX_AGE_H, **kw)
     from src.market_hours import HOLIDAYS
 
     cfg = load_config(root / "config.yaml")
@@ -123,7 +131,16 @@ def main(argv: list[str] | None = None) -> int:
     qty_anchors = load_qty_anchors(store, since_ts)
     first_live = {b: next((r["date"] for r in store.nav_rows(b) if r["source"] == "live"), None)
                   for b in ("KR", "US")}
-    all_rows = []
+    def pct(v):
+        return "—" if v is None else f"{v * 100:+.2f}%"
+
+    all_rows, all_sleeves = [], []
+    smap = None
+    if args.sleeves:
+        from src.eval import sleeves as S
+        pos = [dict(r) for r in store.conn.execute(
+            "SELECT symbol, market, strategy, meta, opened_at FROM positions").fetchall()]
+        smap = S.SleeveMap(pos)
     for book in [b.strip() for b in args.books.split(",") if b.strip()]:
         bsnap = (snap.get("books") or {}).get(book) or {}
         cash_now = N._num(bsnap.get("cash"))
@@ -164,6 +181,10 @@ def main(argv: list[str] | None = None) -> int:
         closes = {bench_sym: bench}
         for s in sorted(syms):
             closes[s] = _series(fetch_history(s, interval="1d", range_="1y", market=book))
+        stale = sorted(s for s, ser in closes.items()
+                       if dates and (s in qty_now or s == bench_sym) and (not ser or max(ser) < dates[-1]))
+        if stale:
+            print(f"    [경고] 마지막 복원일({dates[-1]})까지 종가가 없는 종목(직전 종가 이월): {', '.join(stale)}")
         rows = B.reconstruct(book, dates, effs, cash_now=cash_now, qty_now=qty_now, now_ts=now_ts,
                              closes=closes, bench_symbol=bench_sym, fx=fx_series)
         noted = [r for r in rows if r.get("note") and r["note"] != "baseline"]
@@ -177,11 +198,32 @@ def main(argv: list[str] | None = None) -> int:
                   f"{N._num(bsnap.get('equity')) or 0:,.2f}")
             daily = N.daily_returns(rows, bench_key=bench_sym)
             s = N.summarize(daily, rf_annual=ncfg["risk_free_annual"])
-            pct = lambda v: "—" if v is None else f"{v * 100:+.2f}%"  # noqa: E731
             print(f"    TWR {pct(s['twr'])} · 지수 {pct(s.get('bench'))} · 지수 대비 {pct(s.get('excess'))}"
                   f" · 노출 매칭 초과 {pct(s.get('exposure_matched_excess'))}"
                   f" · 최대낙폭 {pct(s['max_drawdown'])} · 평균 노출 {pct(s.get('avg_exposure'))}")
         all_rows += rows
+        if smap is not None and rows:
+            live = {r["date"]: r for r in store.nav_rows(book) if r["source"] == "live"}
+            eq = {r["date"]: r["equity"] for r in rows}
+            eq.update({d: r["equity"] for d, r in live.items()})
+            fl = {d: r["ext_flow"] for d, r in live.items()}
+            srows = S.sleeve_daily(book, [r["date"] for r in rows], effs, cash_now=cash_now,
+                                   qty_now=qty_now, now_ts=now_ts, closes=closes, smap=smap,
+                                   equity=eq, flows=fl)
+            bret = {d["date"]: d.get("bench_r") for d in N.daily_returns(rows, bench_key=bench_sym)}
+            ss = S.summarize(srows, equity=eq, bench_ret=bret)
+            ccy = "원" if book == "KR" else "$"
+            print(f"    슬리브 기여 (대사 잔차 최대 {ss['_check']['max_abs_residual']:,.2f}{ccy}):")
+            for sl in (*S.SLEEVES, "income", "residual"):
+                e = ss.get(sl)
+                if not e:
+                    continue
+                roc = e.get("return_on_capital")
+                print(f"      {sl:10s} 손익 {e['pnl']:>12,.2f}{ccy}  기여 {pct(e.get('contrib'))}"
+                      + (f"  실현 {e['realized']:>11,.2f}  평균원가 {e['avg_cost_basis']:>12,.2f}"
+                         f"  원가대비 {pct(roc)}  초과 {pct(e.get('exposure_matched_excess'))}"
+                         f"  보유일 {e['days_held']}" if sl in S.SLEEVES else ""))
+            all_sleeves += srows
 
     if not args.apply:
         print("\n(dry-run — 기록하지 않음. --apply 로 nav_daily 에 source=backfill 기록)")
@@ -193,6 +235,8 @@ def main(argv: list[str] | None = None) -> int:
             continue
         n += int(store.upsert_nav(r, replace=True))
     print(f"\n기록 {n}행 (live 행 보존)")
+    if all_sleeves:
+        print(f"sleeve_daily 기록 {store.upsert_sleeves(all_sleeves)}행")
     return 0
 
 
