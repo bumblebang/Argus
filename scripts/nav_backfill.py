@@ -129,8 +129,6 @@ def main(argv: list[str] | None = None) -> int:
     items = snap.get("items") or []
     fx_series = _series(fetch_history("KRW=X", interval="1d", range_="1y", market="US"))
     qty_anchors = load_qty_anchors(store, since_ts)
-    first_live = {b: next((r["date"] for r in store.nav_rows(b) if r["source"] == "live"), None)
-                  for b in ("KR", "US")}
     def pct(v):
         return "—" if v is None else f"{v * 100:+.2f}%"
 
@@ -169,14 +167,15 @@ def main(argv: list[str] | None = None) -> int:
 
         bench_sym = ncfg["bench"].get(book)
         bench = _series(fetch_history(bench_sym, interval="1d", range_="1y", market=book))
-        end = first_live[book] or "9999-12-31"
         last_due = None
         for back in range(0, 7):
             cand = N.record_due(book, now_ts - back * 86400)
             if cand:
                 last_due = cand
                 break
-        dates = [d for d in sorted(bench) if args.since <= d < end and (last_due is None or d <= last_due)]
+        # 라이브 기록 이후 날짜도 복원한다 — 슬리브 기여를 현재까지 잇고, 라이브가 빠진 날을 메운다.
+        # 기록 시 live 행은 덮지 않는다(아래 --apply).
+        dates = [d for d in sorted(bench) if args.since <= d and (last_due is None or d <= last_due)]
         syms = set(qty_now) | {s for e in effs for s in e["qty"]}
         closes = {bench_sym: bench}
         for s in sorted(syms):
