@@ -40,6 +40,22 @@ def _push(title: str, message: str, cfg_raw: dict) -> bool:
         return False
 
 
+def _with_basket(md: str, lines: list[str], data: Path) -> tuple[str, list[str]]:
+    """밸류 묶음 그림자 포트폴리오(value_basket_latest.json)가 있으면 리포트·푸시에 덧붙인다."""
+    from src.eval import value_basket as VB
+
+    p = data / VB.LATEST_JSON
+    if not p.is_file():
+        return md, lines
+    try:
+        res = json.loads(p.read_text(encoding="utf-8"))
+    except ValueError:
+        return md, lines
+    body = VB.to_markdown(res).split("\n", 1)[-1]          # 제목 줄은 소제목으로 바꿔 붙임
+    md = md + "\n\n## 밸류 묶음 그림자 포트폴리오\n" + body
+    return md, lines + VB.weekly_lines(res)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="주간 리포트")
     ap.add_argument("--no-push", action="store_true")
@@ -62,6 +78,7 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError:
             prev = None
     md, lines = weekly_report(store, data, cfg.raw, prev_signals=prev)
+    md, lines = _with_basket(md, lines, data)
     (data / "weekly_report.md").write_text(md, encoding="utf-8")
     arch = data / "reports"
     arch.mkdir(parents=True, exist_ok=True)

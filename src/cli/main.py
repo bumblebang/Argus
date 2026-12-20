@@ -46,6 +46,7 @@ _COMMANDS: dict[str, str] = {
     "nav-backfill": "nav_backfill.py",
     "signals": "signal_registry.py",
     "weekly": "weekly_report.py",
+    "basket": "value_basket.py",
 }
 
 
@@ -54,7 +55,7 @@ def _help_text() -> str:
     core = "watch doctor bootstrap bridge agent-cycle"
     batch = ("athena value-scan value-fin-backfill value-us-quality-backfill "
              "value-trade market-state baserate earnings-cal macro-cal")
-    ops = "screen watchdog alert-check live-smoke which-claude public shadow-score nav nav-backfill signals weekly"
+    ops = "screen watchdog alert-check live-smoke which-claude public shadow-score nav nav-backfill signals weekly basket"
     checks = "check-auth check-cli  (또는: doctor --check-auth|--check-cli)"
     return (
         "Argus CLI (Phase 3)\n\n"

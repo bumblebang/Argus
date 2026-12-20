@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-REM 0-F weekly report: sleeve rebuild -> signal registry -> weekly_report.md + ntfy.
+REM 0-F weekly report: sleeve rebuild -> signal registry -> value basket -> weekly_report.md + ntfy.
 REM Re-register: register_weekly_report.ps1
 setlocal EnableDelayedExpansion
 cd /d "%~dp0\.."
@@ -27,6 +27,12 @@ if errorlevel 1 (
 "%PY%" scripts\signal_registry.py >> logs\weekly_report.run.log 2>&1
 if errorlevel 1 (
   echo [signal_registry] FAIL>> logs\weekly_report.run.log
+  set "ERR=1"
+)
+
+"%PY%" scripts\value_basket.py --refresh >> logs\weekly_report.run.log 2>&1
+if errorlevel 1 (
+  echo [value_basket] FAIL>> logs\weekly_report.run.log
   set "ERR=1"
 )
 
