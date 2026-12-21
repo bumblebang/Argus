@@ -14,6 +14,7 @@
   B5. claude 인증 만료 임박(D-3~) — `claude auth status` 의 loginExpiresAt(6h 캐시)
        뇌: 마지막 brain_done 이후 에러 N건 / Athena·밸류 스캔: 마지막 실행이 done 0·failed>0
        시간 창이 아니라 '성공 기록'으로만 풀린다(재기동·휴장으로 꺼지지 않음).
+  B6. bot.db 백업 낡음/없음 — config db_backup.dir 최신 bot_*.db 가 max_age_hours(36) 초과
   C. (레거시 폴백) DB 최근 인증 에러 — mode 파일 없을 때
 
 푸시/대시보드 '다음:' 액션은 src.ops_playbook.
@@ -865,6 +866,15 @@ def _log(event: str, reasons: list[str], **extra) -> None:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
+def _db_backup_reasons(now: float, cfg_raw: dict | None) -> list[str]:
+    """B6. bot.db 일일 백업 신선도(0-A 이후 유일한 외부 사본). 설정 없으면 끔. 점검 실패는 삼킨다."""
+    try:
+        from src.ops_db_backup import backup_cfg, freshness_reasons
+        return freshness_reasons(backup_cfg(cfg_raw), now)
+    except Exception:
+        return []
+
+
 def main() -> int:
     now = time.time()
     hb_age, hb = _read_heartbeat(now)
@@ -926,6 +936,7 @@ def main() -> int:
         llm_health=_llm_health(),
     )
     reasons.extend(crosscheck_reasons(now))
+    reasons.extend(_db_backup_reasons(now, cfg_raw))
     if not auth_expired:
         reasons.extend(expiry_reasons)
     next_actions = actions_for(reasons, brain_mode=mode)
