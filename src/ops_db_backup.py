@@ -56,6 +56,8 @@ def run_backup(db: Path, dest_dir: Path, *, keep: int = DEFAULT_KEEP,
     dst = sqlite3.connect(tmp)
     try:
         src.backup(dst)
+        # 원본의 WAL 모드가 사본 헤더에 따라온다 → 독립 단일 파일로(읽기 점검이 -shm/-wal 부속 파일을 남기지 않게)
+        dst.execute("PRAGMA journal_mode=DELETE")
     finally:
         dst.close()
         src.close()
@@ -76,6 +78,12 @@ def prune(dest_dir: Path, keep: int) -> list[str]:
     removed = [p.name for p in olds[:-keep]]
     for name in removed:
         (dest_dir / name).unlink(missing_ok=True)
+    # 예전 백업(0-A 임시 도구)이 남긴 부속 파일·중단된 .part 잔재 정리 — 본 파일이 없는 것만
+    for side in [*dest_dir.glob("bot_*.db-shm"), *dest_dir.glob("bot_*.db-wal"),
+                 *dest_dir.glob("bot_*.db.part*")]:
+        base = dest_dir / side.name.split(".db", 1)[0]
+        if side.name.endswith((".part-shm", ".part-wal", ".part")) or not base.with_suffix(".db").is_file():
+            side.unlink(missing_ok=True)
     return removed
 
 
