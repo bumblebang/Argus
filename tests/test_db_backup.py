@@ -45,7 +45,22 @@ def test_run_backup_copies_rows_and_leaves_no_part(tmp_path):
     assert dest.name == "bot_20261222_0410.db"
     n = sqlite3.connect(dest).execute("SELECT COUNT(*) FROM events").fetchone()[0]
     assert n == 6
-    assert not list((tmp_path / "bk").glob("*.part"))
+    assert sorted(p.name for p in (tmp_path / "bk").iterdir()) == ["bot_20261222_0410.db"]   # 부속 파일 없음
+    assert sqlite3.connect(dest).execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+
+
+def test_prune_cleans_orphan_sidecars(tmp_path):
+    d = tmp_path / "bk"
+    d.mkdir()
+    (d / "bot_20261221_2323.db").write_bytes(b"x")
+    for n in ("bot_20261221_2323.db-shm", "bot_20261221_2323.db-wal",
+              "bot_20261222_0004.db.part-shm", "bot_20261222_0004.db.part-wal",
+              "bot_20261222_0005.db.part", "bot_20261201_0410.db-wal"):
+        (d / n).write_bytes(b"")
+    B.prune(d, 14)
+    # 본 파일이 있는 -shm/-wal 은 열린 연결일 수 있어 남기고, .part 잔재·고아 부속만 지운다
+    assert sorted(p.name for p in d.iterdir()) == [
+        "bot_20261221_2323.db", "bot_20261221_2323.db-shm", "bot_20261221_2323.db-wal"]
 
 
 def test_prune_keeps_latest_n(tmp_path):
