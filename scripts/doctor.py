@@ -72,17 +72,26 @@ def check_tz() -> bool:
         return False
 
 
+def find_claude(cmd: str) -> str | None:
+    """뇌(LLM 호출)와 같은 규칙으로 claude 실행 파일을 찾는다 — 없으면 None.
+
+    resolve_claude_command 는 PATH 에 없으면 데스크톱 앱 내장 claude.exe 를 스캔하고,
+    설정 절대경로가 낡았으면 최신 버전으로 바꾼다. doctor 가 PATH 만 보면 실제로는
+    잘 도는 뇌를 '없음'으로 경고한다(12-21 C:\\argus 이전 때 발견).
+    """
+    from src.agents.llm import resolve_claude_command
+    resolved = resolve_claude_command(cmd or "claude")
+    if "/" not in resolved and os.path.sep not in resolved:
+        return shutil.which(resolved)
+    return resolved if Path(resolved).is_file() else None
+
+
 def check_claude(cmd: str) -> None:
-    if not cmd or cmd == "claude":
-        path = shutil.which("claude")
-        if path:
-            _ok("claude", path)
-        else:
-            _warn("claude", "PATH 에 없음. CLI 뇌면 Claude Code 설치 후 `claude -p ping`")
-        return
-    p = Path(cmd)
-    if p.is_file():
-        _ok("claude", str(p))
+    path = find_claude(cmd)
+    if path:
+        _ok("claude", path)
+    elif not cmd or cmd == "claude":
+        _warn("claude", "PATH·데스크톱 앱 어디에도 없음. CLI 뇌면 Claude Code 설치 후 `claude -p ping`")
     else:
         _warn("claude", f"설정 경로 없음: {cmd}")
 
@@ -420,7 +429,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if _filled("ANTHROPIC_API_KEY"):
         _ok("brain", "ANTHROPIC_API_KEY")
-    elif shutil.which("claude") or Path(cmd).is_file():
+    elif find_claude(cmd):
         _ok("brain", "claude CLI")
     else:
         _warn("brain", "CLI/키 없음 - watch --dry 로만 배선 확인")

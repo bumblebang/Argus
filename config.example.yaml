@@ -139,6 +139,12 @@ watch:
 alerts:
   ntfy_topic: ""             # .env NTFY_TOPIC 이 우선
 
+# bot.db 일일 온라인 백업(`argus db-backup`, 작업 스케줄러가 매일 호출). dir 비우면 백업·신선도 경보 모두 끔.
+db_backup:
+  dir: ""                    # 예: "D:\\argus-archive\\db" (데이터 폴더와 다른 드라이브 권장)
+  keep: 14                   # 최신 N개 보존
+  max_age_hours: 36          # alert-check: 최신 백업이 이보다 오래되면 경보
+
 risk:
   # 배정 자본 — 손실예산(SoD) 폴백. 라이브는 capital_sync 가 재대사마다 equity 로 맞춤.
   # paper.cash 와 같은 시장·같은 금액(시드 정합). 런타임 여유현금 ≠ capital 은 정상.

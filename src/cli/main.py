@@ -48,6 +48,7 @@ _COMMANDS: dict[str, str] = {
     "weekly": "weekly_report.py",
     "basket": "value_basket.py",
     "brain-ab": "brain_ab.py",
+    "db-backup": "db_backup.py",
 }
 
 
@@ -56,7 +57,7 @@ def _help_text() -> str:
     core = "watch doctor bootstrap bridge agent-cycle"
     batch = ("athena value-scan value-fin-backfill value-us-quality-backfill "
              "value-trade market-state baserate earnings-cal macro-cal")
-    ops = "screen watchdog alert-check live-smoke which-claude public shadow-score nav nav-backfill signals weekly basket brain-ab"
+    ops = "screen watchdog alert-check live-smoke which-claude public shadow-score nav nav-backfill signals weekly basket brain-ab db-backup"
     checks = "check-auth check-cli  (또는: doctor --check-auth|--check-cli)"
     return (
         "Argus CLI (Phase 3)\n\n"
