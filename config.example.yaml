@@ -46,7 +46,13 @@ trailing:
   base_pct: 0.05
   # 밸류 전용 폭 — 목표가(적정가 하단)에서 트레일이 켜지는데 논지는 상단까지 본다.
   # 스윙 폭(3~8%)이면 상단으로 가는 정상 눌림에 털린다.
-  value_base_pct: 0.12
+  # 12-22 백테스트(밸류 24건): 12%·국면배수(risk_on 19.2%)면 최고 +20% 에서 +4~8% 로
+  # 반납 → 7% 고정 + 최고수익 50% 보전으로 조였다.
+  value_base_pct: 0.07
+  # 트레일 활성 후 손절가 ≥ 평단×(1+ratio×최고수익률). 생략 시 보전 없음.
+  value_keep_ratio: 0.5
+  # 밸류에 regime_mult 를 곱할지(생략 시 true). false = value_base_pct 고정.
+  value_use_regime: false
   regime_mult:
     risk_off: 0.6
     neutral: 1.0

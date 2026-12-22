@@ -217,6 +217,20 @@ class WatchConfig:
             value_base = float(value_base) if value_base is not None else None
         except (TypeError, ValueError):
             value_base = None
+        # 밸류 최고수익 보전 비율 — 트레일 활성 후 손절가 ≥ 평단×(1+ratio×최고수익률).
+        # 12-22 백테스트(밸류 24건): 최고 +20% 를 찍고 +4~8% 에 털리는 반납이 주 손실원.
+        # 0~1 밖·오류는 무시(None = 보전 없음, 구 동작).
+        try:
+            keep = block.get("value_keep_ratio")
+            keep = float(keep) if keep is not None else None
+            if keep is not None and not (0.0 < keep < 1.0):
+                keep = None
+        except (TypeError, ValueError):
+            keep = None
+        # 밸류에 국면 배수를 곱할지. 기본 True(구 동작). risk_on 1.6 배면 밸류 폭이 19% 까지
+        # 벌어져 상승분을 거의 다 반납했다 → 운영은 false(고정 폭).
+        value_regime = block.get("value_use_regime", True)
+        value_regime = value_regime if isinstance(value_regime, bool) else True
         # 래칫 확인(이상 틱 가드): 활성화·peak 갱신은 confirm_sec 동안 지속되고 서로 다른
         # 체결이 confirm_prints 건 이상 찍힌 가격 수준만 쓴다. 0 이면 확인 없음(구 동작).
         try:
@@ -231,6 +245,8 @@ class WatchConfig:
             "enabled": True,
             "base_pct": float(block.get("base_pct", 0.05)),
             "value_base_pct": value_base,
+            "value_keep_ratio": keep,
+            "value_use_regime": value_regime,
             "regime_mult": regime_mult,
             "horizons": tuple(str(h) for h in horizons),
             "confirm_sec": confirm_sec,
@@ -814,6 +830,7 @@ class WatchLoop:
 
         밸류 포지션(meta.source=='value' 또는 strategy=='value')은 value_base_pct 를 쓴다
         — 목표가(적정가 하단)에서 트레일이 켜지므로 스윙 폭이면 상단 가기 전에 털린다.
+        value_use_regime=False 면 밸류는 국면 배수 없이 value_base_pct 고정.
         라벨 없거나 매핑에 없으면 배수 1.0.
         """
         tr = self.cfg.trailing
@@ -822,9 +839,25 @@ class WatchLoop:
             vb = tr.get("value_base_pct")
             if vb is not None:
                 base = vb
+            if tr.get("value_use_regime", True) is False:
+                return base                       # 밸류 고정 폭 — 국면 배수 미적용
         label = (cur_regime or {}).get(market)
         mult = tr.get("regime_mult", {}).get(label, 1.0)
         return base * mult
+
+    def _value_keep_floor(self, pos: dict, peak: float) -> float:
+        """밸류 최고수익 보전 손절가 = 평단×(1+ratio×(peak/평단−1)). 해당 없으면 0.
+
+        트레일 폭(peak 대비 %)만으로는 최고 +20% 에서도 손절가가 본전 근처라 상승분을
+        다 반납할 수 있다 — 벌어놓은 이익의 일정 비율을 손절가 바닥으로 고정한다.
+        """
+        keep = self.cfg.trailing.get("value_keep_ratio")
+        if not keep or not _is_value_position(pos):
+            return 0.0
+        avg = _num(pos.get("avg_price"))
+        if not avg or avg <= 0 or not peak or peak <= avg:
+            return 0.0
+        return avg * (1 + keep * (peak / avg - 1))
 
     def _persist_trail(self, pos: dict, new_stop: float, meta: dict) -> None:
         """트레일 상태(meta) + 상향된 손절가를 store 에 영속. id 없으면(테스트 등) 스킵.
@@ -884,7 +917,8 @@ class WatchLoop:
         position_triggers 가 그 트레일링 스톱으로 trail_stop 을 낸다(별도 청산 경로 불필요).
           1) 미활성 + price>=target → 활성화: trail_active, trail_peak=price, 손절가 상향.
           2) 활성 + price>trail_peak → trail_peak 갱신, 손절가 래칫업(올라갔을 때만 영속).
-        손절가는 항상 max(현재 stop, peak×(1-trail_pct)) — 절대 내리지 않는다(래칫 불변식).
+        손절가는 항상 max(현재 stop, peak×(1-trail_pct), 밸류 보전 바닥) — 절대 내리지 않는다.
+          3) 밸류 + 신고가 아님 → 저장 peak 로 규칙 재적용(조여졌을 때만 상향·영속).
         price 는 _trail_confirmed_price 의 확인가(단일 틱 아님), last 는 이번 틱 원시가(기록용).
         """
         if price is None or price <= 0:
@@ -900,7 +934,7 @@ class WatchLoop:
         if not meta.get("trail_active"):
             if price < target:
                 return                            # 아직 목표가 미도달 — 트레일 미개입
-            new_stop = max(cur_stop, price * (1 - pct))
+            new_stop = max(cur_stop, price * (1 - pct), self._value_keep_floor(pos, price))
             meta["trail_active"] = True
             meta["trail_peak"] = price
             pos["meta"] = meta
@@ -915,8 +949,23 @@ class WatchLoop:
 
         peak = meta.get("trail_peak") or 0.0
         if price <= peak:
-            return                                # 신고가 아님 — 영속·로그 스팸 방지(손절가 유지)
-        new_stop = max(cur_stop, price * (1 - pct))
+            # 신고가 아님 — 보통은 손절가 유지(영속·로그 스팸 방지). 단 밸류는 저장된 peak
+            # 기준으로 현 규칙(폭·보전)을 다시 적용해, 규칙이 조여지면 이미 트레일 중인
+            # 포지션에도 즉시 반영한다. 래칫이라 올라갈 때만 영속 — 평시엔 no-op.
+            if not _is_value_position(pos) or peak <= 0:
+                return
+            new_stop = max(cur_stop, peak * (1 - pct), self._value_keep_floor(pos, peak))
+            if new_stop <= cur_stop * (1 + 1e-9):
+                return
+            pos["stop_price"] = new_stop
+            self._persist_trail(pos, new_stop, meta)
+            self.store.log_event("trail_raised", sym,
+                                 {"price": price, "last": last, "peak": peak, "stop": new_stop,
+                                  "reason": "rule_reapply"})
+            log.info("트레일 재적용 %s — peak %.2f 기준 손절가 %.2f→%.2f", sym, peak,
+                     cur_stop, new_stop)
+            return
+        new_stop = max(cur_stop, price * (1 - pct), self._value_keep_floor(pos, price))
         meta["trail_peak"] = price
         pos["meta"] = meta
         pos["stop_price"] = new_stop
