@@ -331,3 +331,120 @@ def test_value_trail_falls_back_when_unset():
     loop.cfg = _trail_config()
     value = {"symbol": "Y", "strategy": "value", "meta": {"source": "value"}}
     assert loop._trail_pct("KR", {"KR": "neutral"}, value) == pytest.approx(0.05)
+
+
+# ── 10) 밸류 트레일 조임: 고정 폭·최고수익 보전·규칙 재적용 (12-22) ─────────
+def _value_tight_config(**over) -> WatchConfig:
+    tr = {"enabled": True, "base_pct": 0.05, "value_base_pct": 0.07,
+          "value_keep_ratio": 0.5, "value_use_regime": False,
+          "regime_mult": {"risk_off": 0.6, "neutral": 1.0, "risk_on": 1.6},
+          "horizons": ("swing", "position"), "confirm_sec": 0.0}
+    tr.update(over)
+    return WatchConfig(trailing=tr)
+
+
+def _open_value(store, *, stop=80.0, meta_extra=None):
+    meta = {"horizon": "position", "source": "value"}
+    meta.update(meta_extra or {})
+    store.open_position("V", "KR", qty=1, avg_price=100, strategy="value", thesis="t",
+                        target_price=110, stop_price=stop, meta=meta)
+
+
+def test_value_no_regime_mult_when_disabled():
+    loop = WatchLoop.__new__(WatchLoop)
+    loop.cfg = _value_tight_config()
+    value = {"symbol": "V", "strategy": "value", "meta": {"source": "value"}}
+    swing = {"symbol": "S", "strategy": "s", "meta": {"horizon": "swing"}}
+    for label in ("risk_on", "neutral", "risk_off"):
+        assert loop._trail_pct("KR", {"KR": label}, value) == pytest.approx(0.07)
+    # 비밸류는 여전히 국면 배수
+    assert loop._trail_pct("KR", {"KR": "risk_on"}, swing) == pytest.approx(0.08)
+
+
+def test_value_keep_floor_dominates_on_big_peak(tmp_path, monkeypatch):
+    """폭 12% 라도 보전 50% 면 peak +30% → 손절가 +15% (peak×0.88=+14.4% 보다 위)."""
+    _only_kr_open(monkeypatch)
+    store = Store(tmp_path / "t.db")
+    _open_value(store)
+    gw = FakeGateway({"V": 111})
+    loop = WatchLoop(gw, store, _wl_from_store(store, {"KR": "risk_on"}),
+                     config=_value_tight_config(value_base_pct=0.12))
+    loop.run_once()                                   # 활성
+    gw.prices["V"] = 130
+    loop.run_once()
+    row = store.get_open_positions()[0]
+    assert row["stop_price"] == pytest.approx(115.0)
+
+
+def test_value_tight_trail_activation_and_ratchet(tmp_path, monkeypatch):
+    _only_kr_open(monkeypatch)
+    store = Store(tmp_path / "t.db")
+    _open_value(store)
+    gw = FakeGateway({"V": 111})
+    loop = WatchLoop(gw, store, _wl_from_store(store, {"KR": "risk_on"}),
+                     config=_value_tight_config())
+    loop.run_once()                                   # 111×0.93=103.23 vs 보전 105.5
+    assert store.get_open_positions()[0]["stop_price"] == pytest.approx(105.5)
+    gw.prices["V"] = 120
+    loop.run_once()                                   # 120×0.93=111.6 > 보전 110
+    assert store.get_open_positions()[0]["stop_price"] == pytest.approx(111.6)
+
+
+def test_value_rule_reapplied_to_existing_trailing_position(tmp_path, monkeypatch):
+    """구 규칙(폭 19.2%)으로 트레일 중이던 포지션 — 신고가 없이도 새 규칙으로 손절가 상향."""
+    _only_kr_open(monkeypatch)
+    store = Store(tmp_path / "t.db")
+    _open_value(store, stop=100.7, meta_extra={"trail_active": True, "trail_peak": 124.6})
+    gw = FakeGateway({"V": 118})                      # peak 밑, 새 손절가(115.88) 위
+    execu, calls = _recorder()
+    loop = WatchLoop(gw, store, _wl_from_store(store, {"KR": "neutral"}),
+                     executor=execu, config=_value_tight_config())
+    loop.run_once()
+    row = store.get_open_positions()[0]
+    assert row["stop_price"] == pytest.approx(124.6 * 0.93)
+    assert json.loads(row["meta"])["trail_peak"] == 124.6
+    assert calls == []
+    n_events = store.conn.execute(
+        "SELECT COUNT(*) FROM events WHERE kind='trail_raised'").fetchone()[0]
+    loop.run_once()                                   # 재적용은 1회 — 반복 영속·로그 없음
+    assert store.conn.execute(
+        "SELECT COUNT(*) FROM events WHERE kind='trail_raised'").fetchone()[0] == n_events
+
+
+def test_value_reapply_below_new_stop_exits_trail_stop(tmp_path, monkeypatch):
+    """현재가가 새 규칙의 손절가 아래면 같은 틱에 trail_stop 청산(이익 확정)."""
+    _only_kr_open(monkeypatch)
+    store = Store(tmp_path / "t.db")
+    _open_value(store, stop=100.7, meta_extra={"trail_active": True, "trail_peak": 124.6})
+    gw = FakeGateway({"V": 113})
+    execu, calls = _recorder()
+    loop = WatchLoop(gw, store, _wl_from_store(store, {"KR": "neutral"}),
+                     executor=execu, config=_value_tight_config())
+    loop.run_once()
+    assert [c[2] for c in calls] == ["trail_stop"]
+
+
+def test_non_value_not_reapplied_without_new_peak(tmp_path, monkeypatch):
+    """비밸류는 구 동작 유지 — 신고가 아니면 손절가 재계산 안 함."""
+    _only_kr_open(monkeypatch)
+    store = Store(tmp_path / "t.db")
+    store.open_position("S", "KR", qty=1, avg_price=100, strategy="s", thesis="t",
+                        target_price=110, stop_price=100.0,
+                        meta={"horizon": "swing", "trail_active": True, "trail_peak": 130})
+    gw = FakeGateway({"S": 120})
+    loop = WatchLoop(gw, store, _wl_from_store(store, {"KR": "neutral"}),
+                     config=_value_tight_config())
+    loop.run_once()
+    assert store.get_open_positions()[0]["stop_price"] == pytest.approx(100.0)
+
+
+def test_from_config_parses_value_keep_and_regime_flag():
+    cfg = WatchConfig.from_config({"trailing": {
+        "enabled": True, "value_base_pct": 0.07, "value_keep_ratio": 0.5,
+        "value_use_regime": False}})
+    assert cfg.trailing["value_keep_ratio"] == 0.5
+    assert cfg.trailing["value_use_regime"] is False
+    # 범위 밖·누락은 구 동작
+    cfg2 = WatchConfig.from_config({"trailing": {"enabled": True, "value_keep_ratio": 1.5}})
+    assert cfg2.trailing["value_keep_ratio"] is None
+    assert cfg2.trailing["value_use_regime"] is True
