@@ -72,6 +72,22 @@ def _with_brain_ab(md: str, lines: list[str], data: Path) -> tuple[str, list[str
     return md + "\n\n## 뇌 그림자 A/B (1-B)\n" + body, lines + extra
 
 
+def _with_noprog(md: str, lines: list[str], data: Path) -> tuple[str, list[str]]:
+    """밸류 무진전 정리 그림자(value_noprog_latest.json)가 있으면 리포트·푸시에 덧붙인다."""
+    from src.eval import value_noprog as NP
+
+    p = data / NP.LATEST_JSON
+    if not p.is_file():
+        return md, lines
+    try:
+        res = json.loads(p.read_text(encoding="utf-8"))
+        body = NP.to_markdown(res).split("\n", 1)[-1]
+        extra = NP.weekly_lines(res)
+    except (ValueError, KeyError, TypeError):
+        return md, lines
+    return md + "\n\n## 밸류 무진전 정리 그림자\n" + body, lines + extra
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="주간 리포트")
     ap.add_argument("--no-push", action="store_true")
@@ -96,6 +112,7 @@ def main(argv: list[str] | None = None) -> int:
     md, lines = weekly_report(store, data, cfg.raw, prev_signals=prev)
     md, lines = _with_basket(md, lines, data)
     md, lines = _with_brain_ab(md, lines, data)
+    md, lines = _with_noprog(md, lines, data)
     (data / "weekly_report.md").write_text(md, encoding="utf-8")
     arch = data / "reports"
     arch.mkdir(parents=True, exist_ok=True)
