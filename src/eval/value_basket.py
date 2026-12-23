@@ -7,6 +7,9 @@
 - 묶음: 시점 cut 까지의 종목별 마지막 판정이 undervalued 이고 MAX_AGE_DAYS 이내.
 - cut(미래 정보 차단): KR = 재구성일 15:30 KST(장 마감), US = 재구성일 다음 날 06:00 KST.
 - 변형: VARIANTS. 동일비중, 교체분에 편도 비용(COST)을 부과.
+- 싼값 변형(12-23 추가): 판정 당시 재무(이력의 fundamentals)의 PBR·PER 순위 평균. 판정 이후
+  주가 변동은 재구성일 종가로 보정한다. 재무 기록이 시작되기 전은 계산할 수
+  없어 재연 칸을 비운다. SEED_FILE = 기록 시작 직전 워치리스트에서 한 번 떠 둔 당시 재무.
 - 표본 외: OOS_START 이후 구간을 따로 요약한다. 결정은 이 숫자로만(재연 구간은 참고).
 """
 from __future__ import annotations
@@ -31,10 +34,14 @@ VARIANTS: list[tuple[str, str]] = [
     ("lowvol5", "저변동성 5"),
     ("lowvol10", "저변동성 10"),
     ("mixed5", "시장별 혼합 5"),    # KR=저변동성, US=확신도+저변동성 순위합
+    ("cheap5", "싼값 5"),
+    ("cheap10", "싼값 10"),
 ]
+NO_REPLAY = {"cheap5", "cheap10"}        # 과거 재무 기록이 없어 재연 불가
 LATEST_JSON = "value_basket_latest.json"
 LATEST_MD = "value_basket_latest.md"
 HISTORY_FILE = "value_stance_history.jsonl"
+SEED_FILE = "value_stance_seed.json"     # {"종목|ts": {"fundamentals": {...}}}
 
 Closes = Callable[[str], dict]           # symbol -> {date: close}
 
@@ -52,7 +59,23 @@ def load_history(data_dir: Path | str) -> list[dict]:
         if isinstance(r, dict) and r.get("symbol") and isinstance(r.get("ts"), (int, float)):
             out.append(r)
     out.sort(key=lambda r: r["ts"])
+    _merge_seed(out, Path(data_dir) / SEED_FILE)
     return out
+
+
+def _merge_seed(history: list[dict], path: Path) -> None:
+    """이력에 재무가 없는 행만 시드(같은 종목·같은 판정 시각)로 채운다. 없으면 no-op."""
+    try:
+        seed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(seed, dict):
+        return
+    for r in history:
+        s = seed.get(f"{r['symbol']}|{r['ts']}")
+        if isinstance(s, dict):
+            for k, v in s.items():
+                r.setdefault(k, v)
 
 
 def cut_ts(day: date, market: str) -> float:
@@ -92,6 +115,36 @@ def _num(v) -> float | None:
         return None
 
 
+def _rank_pct(vals: dict[str, float]) -> dict[str, float]:
+    """값이 클수록 1 에 가까운 백분위 순위(동점은 평균)."""
+    n = len(vals)
+    out = {}
+    for s, v in vals.items():
+        lo = sum(x < v for x in vals.values())
+        eq = sum(x == v for x in vals.values())
+        out[s] = (lo + (eq + 1) / 2) / n
+    return out
+
+
+def cheapness(cand: dict[str, dict], day: date, closes_fn: Closes) -> dict[str, float]:
+    """PBR·PER 역수 순위의 평균(클수록 쌈). 재무 기록이 없는 종목은 제외.
+
+    배수가 없거나 0 이하(적자·자본잠식)면 '가장 비쌈'으로 둔다 — 음수 배수를 싸다고 읽지 않게.
+    """
+    inv: dict[str, dict[str, float]] = {"pb": {}, "pe_trailing": {}}
+    for s, r in cand.items():
+        f = r.get("fundamentals")
+        if not isinstance(f, dict) or not f:
+            continue
+        judged, now = _num(r.get("price")), closes_fn(s).get(day)
+        move = now / judged if judged and judged > 0 and now else 1.0
+        for k, d in inv.items():
+            v = _num(f.get(k))
+            d[s] = 1 / (v * move) if v is not None and v > 0 else -math.inf
+    ranks = [_rank_pct(d) for d in inv.values()]
+    return {s: sum(r[s] for r in ranks) / len(ranks) for s in inv["pb"]}
+
+
 def pick(variant: str, cand: dict[str, dict], market: str, day: date,
          closes_fn: Closes) -> list[str]:
     """변형별 종목 선택. 동점은 종목코드로 고정(재현성)."""
@@ -122,6 +175,9 @@ def pick(variant: str, cand: dict[str, dict], market: str, day: date,
         rc = {s: i for i, s in enumerate(sorted(ok, key=lambda s: (-conv(s), s)))}
         rv = {s: i for i, s in enumerate(sorted(ok, key=lambda s: (vol(s), s)))}
         return sorted(ok, key=lambda s: (rc[s] + rv[s], s))[:TOP_N]
+    if variant in ("cheap5", "cheap10"):
+        cheap = cheapness(cand, day, closes_fn)
+        return top(cheap.get, n=TOP_N if variant == "cheap5" else 10)
     raise ValueError(f"unknown variant {variant}")
 
 
@@ -157,7 +213,7 @@ def simulate(market: str, variant: str, history: list[dict], closes_fn: Closes, 
         beq *= bench[cur] / bench[prev]
         path.append((cur, eq, beq))
         ns.append(len(hold))
-    return {"path": path, "avg_n": (sum(ns) / len(ns)) if ns else 0.0,
+    return {"path": path, "ns": ns, "avg_n": (sum(ns) / len(ns)) if ns else 0.0,
             "turnover": (sum(turns) / len(turns)) if turns else 0.0}
 
 
@@ -207,9 +263,13 @@ def build(data_dir: Path | str, *, oos_start: date = OOS_START,
         rows = {}
         for vid, _ in VARIANTS:
             sim = simulate(mkt, vid, history, closes_fn, start=start, cand_cache=cache)
-            rows[vid] = {"replay": summarize(sim["path"]),
+            avg_n = sim["avg_n"]
+            if vid in NO_REPLAY:            # 재무 기록이 없던 과거의 빈 묶음은 평균에서 뺀다
+                ns = [n for p, n in zip(sim["path"], sim["ns"]) if p[0] >= oos_start]
+                avg_n = sum(ns) / len(ns) if ns else 0.0
+            rows[vid] = {"replay": summarize([] if vid in NO_REPLAY else sim["path"]),
                          "oos": summarize(sim["path"], since=oos_start),
-                         "avg_n": round(sim["avg_n"], 1), "turnover": round(sim["turnover"], 3)}
+                         "avg_n": round(avg_n, 1), "turnover": round(sim["turnover"], 3)}
         latest = sorted(d for d in closes_fn(S.BENCHMARKS[mkt]))
         cur = undervalued_at(history, cut_ts(latest[-1], mkt), mkt) if latest else {}
         out["markets"][mkt] = {"variants": rows, "basket_now": len(cur),

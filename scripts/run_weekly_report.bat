@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-REM 0-F weekly report: sleeve rebuild -> signal registry -> value basket -> brain A/B -> no-progress shadow -> weekly_report.md + ntfy.
+REM 0-F weekly report: sleeve rebuild -> signal registry -> value basket -> brain A/B -> no-progress shadow -> exit tracking -> weekly_report.md + ntfy.
 REM Re-register: register_weekly_report.ps1
 setlocal EnableDelayedExpansion
 cd /d "%~dp0\.."
@@ -45,6 +45,12 @@ if errorlevel 1 (
 "%PY%" scripts\value_noprog.py --refresh >> logs\weekly_report.run.log 2>&1
 if errorlevel 1 (
   echo [value_noprog] FAIL>> logs\weekly_report.run.log
+  set "ERR=1"
+)
+
+"%PY%" scripts\value_exits.py --refresh >> logs\weekly_report.run.log 2>&1
+if errorlevel 1 (
+  echo [value_exits] FAIL>> logs\weekly_report.run.log
   set "ERR=1"
 )
 

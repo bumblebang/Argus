@@ -45,6 +45,28 @@ def _llm_info(llm) -> dict:
     return info
 
 
+# 판정 이력에 함께 남기는 가격 지표(price·score 는 기존 최상위 키 유지).
+_HISTORY_METRICS = ("drawdown_1y_pct", "ret_20d_pct", "ret_60d_pct", "avg_turnover_20d",
+                    "turnover_unit", "mcap_rank", "market_cap")
+
+
+def _judgment_inputs(entry: dict, metrics: dict, fundamentals: dict | None) -> dict:
+    """판정 당시의 적정가 밴드·가격 지표·재무 — 이력에 병기할 부분.
+
+    워치리스트는 재판정 때 덮어쓰므로 여기 남기지 않으면 '그때 뭘 보고 판정했나'를 나중에
+    복원할 수 없다(밴드 적중률·룩어헤드 없는 재무 검증 불가). 결측(None)은 키를 뺀다.
+    """
+    out: dict = {k: entry[k] for k in ("fair_low_pct", "fair_high_pct")
+                 if entry.get(k) is not None}
+    m = {k: metrics[k] for k in _HISTORY_METRICS if metrics.get(k) is not None}
+    if m:
+        out["metrics"] = m
+    f = {k: v for k, v in (fundamentals or {}).items() if v is not None}
+    if f:
+        out["fundamentals"] = f
+    return out
+
+
 def _append_stance_history(path: Path, row: dict) -> None:
     try:
         with open(path, "a", encoding="utf-8") as f:
@@ -838,6 +860,7 @@ def run_scan(cfg, llm, *, limit: int | None = None,
             "ts": entry["ts"], "symbol": sym, "market": c["market"],
             "stance": out.stance, "conviction": out.conviction,
             "price": metrics.get("price"), "score": metrics.get("score"),
+            **_judgment_inputs(entry, metrics, c.get("fundamentals")),
             **({"llm": llm_info} if llm_info else {}),
         })
         done += 1
