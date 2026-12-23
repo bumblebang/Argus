@@ -166,3 +166,41 @@ def test_weekly_report_appends_basket(tmp_path):
     VB.save(VB.build(tmp_path, history=h, closes_fn=closes_fn, oos_start=date(2026, 8, 3)), tmp_path)
     md, lines = WR._with_basket("# r", ["a", "b", "c"], tmp_path)
     assert len(lines) == 5 and "## 밸류 묶음 그림자 포트폴리오" in md
+
+
+def test_cheap_variant_ranks_by_pb_and_pe_and_adjusts_for_price_move():
+    day = date(2026, 7, 6)
+    flat = lambda s: {day: 100.0}
+    f = lambda pb, pe, price=100.0: {"price": price, "fundamentals": {"pb": pb, "pe_trailing": pe}}
+    cand = {"A": f(0.5, 5), "B": f(1.0, 10), "C": f(-9.0, 4), "D": f(2.0, None), "E": {"conviction": 1}}
+    got = VB.pick("cheap5", cand, "US", day, flat)
+    assert got[0] == "A" and got[-1] == "D"          # 적자·자본잠식은 싸다고 보지 않음
+    assert "E" not in got                             # 재무 기록 없음 → 제외
+    # B 가 판정 뒤 4분의 1로 떨어졌으면 지금은 A 보다 싸다
+    assert VB.pick("cheap5", {"A": f(0.5, 5), "B": f(1.0, 10, price=400.0)}, "US", day, flat)[0] == "B"
+    many = {f"S{i:02d}": f(i + 1, i + 1) for i in range(15)}
+    assert len(VB.pick("cheap5", many, "US", day, flat)) == 5
+    assert VB.pick("cheap10", many, "US", day, flat) == [f"S{i:02d}" for i in range(10)]
+
+
+def test_cheap_variant_has_no_replay(tmp_path):
+    h = [_rec("000001", d) for d in _bdays(date(2026, 7, 1), date(2026, 9, 30))[::5]]
+    for r in h[len(h) // 2:]:                       # 기록은 중간부터 시작
+        r["fundamentals"] = {"pb": 0.5, "pe_trailing": 5}
+    cut = date(2026, 9, 1)
+    kr = VB.build(tmp_path, history=h, closes_fn=closes_fn,
+                  oos_start=cut)["markets"]["KR"]["variants"]
+    assert kr["cheap5"]["replay"]["cum"] is None
+    assert kr["cheap5"]["avg_n"] == 1.0
+    assert kr["cheap5"]["oos"]["cum"] == pytest.approx(kr["breadth"]["oos"]["cum"])
+
+
+def test_seed_fills_only_missing_fundamentals(tmp_path):
+    rows = [{"ts": 1.5, "symbol": "A", "stance": "undervalued"},
+            {"ts": 2.5, "symbol": "A", "stance": "undervalued", "fundamentals": {"pb": 9}}]
+    (tmp_path / VB.HISTORY_FILE).write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    assert "fundamentals" not in VB.load_history(tmp_path)[0]          # 시드 없으면 그대로
+    seed = {"A|1.5": {"fundamentals": {"pb": 1}}, "A|2.5": {"fundamentals": {"pb": 1}}}
+    (tmp_path / VB.SEED_FILE).write_text(json.dumps(seed), encoding="utf-8")
+    h = VB.load_history(tmp_path)
+    assert h[0]["fundamentals"] == {"pb": 1} and h[1]["fundamentals"] == {"pb": 9}
