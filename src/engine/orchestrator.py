@@ -407,6 +407,12 @@ def _start_account_refresher(gateway, cfg, store=None) -> threading.Event | None
                     list_tx=lambda **kw: gateway.list_transactions_all(account_seq, **kw))
             except Exception as e:
                 log.warning("NAV 기록 오류(무시): %s", e)
+            # 대시보드 누적수익률 분모: 토스 입출금 내역 합계(15분마다 재조회, 실패는 내부에서 삼킴).
+            try:
+                from src.eval.deposits import maybe_refresh as refresh_deposits
+                refresh_deposits(lambda **kw: gateway.list_transactions_all(account_seq, **kw))
+            except Exception as e:
+                log.warning("입금 내역 갱신 오류(무시): %s", e)
 
     _once()  # 시작 시 1회 즉시(대시보드가 곧바로 실계좌를 보게)
 
