@@ -50,6 +50,73 @@ _KST = ZoneInfo("Asia/Seoul")
 PORT = 8787
 REFRESH_SEC = 30
 WINDOW_SEC = 12 * 3600  # "최근 12시간" 집계 창
+# 사용자가 대시보드에 직접 적는 총 입금액(원). 누적수익률의 분모 — 페이퍼 미러 원금
+# (start_cash)은 환전·US 원금 환산 때문에 '내가 넣은 돈'과 어긋난다. data/state 라 gitignore.
+DEPOSITS = PAPER.parent / "deposits.json"
+_DEPOSIT_MAX = 1e12
+_DEPOSIT_BODY_MAX = 1024
+
+
+def load_deposits(path: Path | None = None) -> dict | None:
+    """{"total_krw": float, "updated_at": epoch} 또는 None(미입력·손상)."""
+    p = path or DEPOSITS
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    try:
+        total = float(raw.get("total_krw"))
+    except (TypeError, ValueError, AttributeError):
+        return None
+    if not (0 < total < _DEPOSIT_MAX):
+        return None
+    return {"total_krw": total, "updated_at": raw.get("updated_at")}
+
+
+def parse_deposit(text) -> float | None:
+    """폼 입력 → 원. 쉼표·공백·₩·'원' 허용. 빈 값은 0(=지우기), 잘못된 값은 None."""
+    t = str(text or "").strip()
+    for ch in (",", " ", "₩", "원", "\u00a0"):
+        t = t.replace(ch, "")
+    if t == "":
+        return 0.0
+    try:
+        v = float(t)
+    except ValueError:
+        return None
+    if v != v or v < 0 or v >= _DEPOSIT_MAX:
+        return None
+    return round(v)
+
+
+def save_deposits(total_krw: float, path: Path | None = None) -> None:
+    """총 입금액 저장. 0 이면 파일 삭제(미입력 상태로)."""
+    p = path or DEPOSITS
+    if total_krw <= 0:
+        try:
+            p.unlink()
+        except FileNotFoundError:
+            pass
+        return
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"total_krw": total_krw, "updated_at": time.time()}),
+                   encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def deposit_return(equity_krw, deposits: dict | None) -> tuple[float | None, float | None]:
+    """(입금액 대비 수익률, 손익 원). 총자산·입금액 둘 다 있어야 계산."""
+    if equity_krw is None or not deposits:
+        return None, None
+    try:
+        dep = float(deposits["total_krw"])
+        eq = float(equity_krw)
+    except (KeyError, TypeError, ValueError):
+        return None, None
+    if dep <= 0:
+        return None, None
+    return eq / dep - 1.0, eq - dep
 DISCLOSURE_SEC = 24 * 3600  # 오늘 공시 표시 창
 SNAP_STALE_SEC = 900  # 자산 스냅샷이 이보다 오래되면 경고색(기본 갱신 300s의 3배)
 
@@ -1472,6 +1539,7 @@ def _gather() -> dict:
                   "kr_tradable": kr_tradable, "us_tradable": us_tradable,
                   "expects_polling": kr_tradable or us_tradable,
                   "trading_sessions": tsess}
+    data["deposits"] = load_deposits()
     hb = _read_heartbeat()
     data["hb"] = hb
     data["hb_age"] = (now - hb["ts"]) if hb else None
@@ -2035,6 +2103,11 @@ table.trades td.num{font-variant-numeric:tabular-nums;font-family:ui-monospace,C
 .asset .hd{display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap;}
 .asset .hd .ttl{font-size:14px;font-weight:600;letter-spacing:.4px;}
 .asset .hd .fresh{margin-left:auto;font-size:11px;color:#8b94a3;}
+.dep{margin:10px 0 0;font-size:12px;color:#8b94a3;}
+.dep summary{cursor:pointer;}
+.dep form{margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;}
+.dep input{background:#0b0e14;border:1px solid #2a3140;color:#e6e9ef;padding:4px 8px;border-radius:6px;width:160px;font-variant-numeric:tabular-nums;}
+.dep button{background:#1f6feb;border:0;color:#fff;padding:4px 12px;border-radius:6px;cursor:pointer;}
 .asset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px;}
 .asset-grid .k{color:#8b94a3;font-size:11px;text-transform:uppercase;letter-spacing:.6px;}
 .asset-grid .big{font-size:28px;font-weight:700;margin-top:5px;font-variant-numeric:tabular-nums;line-height:1.15;}
@@ -2471,6 +2544,19 @@ def _bench_chart_html(d: dict) -> str:
     )
 
 
+def _deposit_form_html(deposits: dict | None) -> str:
+    """총 입금액 입력 폼(접힘). POST /deposits → 저장 후 / 로 되돌아온다."""
+    cur = f"{deposits['total_krw']:,.0f}" if deposits else ""
+    label = f"총 입금액 ₩{cur} · 수정" if deposits else "총 입금액 입력 (누적수익률 기준)"
+    return ("<details class=dep><summary>" + escape(label) + "</summary>"
+            "<form method=post action=/deposits>"
+            f"<input name=total_krw inputmode=numeric autocomplete=off placeholder='예: 3,000,000' "
+            f"value='{escape(cur)}'>"
+            "<button type=submit>저장</button>"
+            "<span class=muted> 원 단위 · 비우고 저장하면 삭제 · 추가 입금 시 합계로 고쳐 적기</span>"
+            "</form></details>")
+
+
 def _asset_html(d: dict) -> str:
     """실계좌 자산 종합/보유/오늘거래 — 탭 위 상단 관제 패널. 스냅샷 없으면 대기 안내."""
     snap = d.get("snapshot")
@@ -2581,12 +2667,24 @@ def _asset_html(d: dict) -> str:
         p.append("<div><div class=k>총자산 <small>₩환산</small></div>"
                  "<div class=big>–</div>"
                  f"<div class='sub2 muted'>{escape(fx_note or 'FX 없음 — 원장만 표시')}</div></div>")
-    rcls = "pos" if (total_ret or 0) >= 0 else "neg"
-    ret_disp = f"{total_ret:+.2%}" if total_ret is not None else "–"
-    seed_disp = f"원금 ₩{seed_krw:,.0f} · 현재환율 환산" if seed_krw is not None else "원금 또는 FX 없음"
-    p.append(f"<div><div class=k>누적수익률 <small>원금대비</small></div>"
-             f"<div class='big {rcls}'>{ret_disp}</div>"
-             f"<div class='sub2 muted'>{seed_disp}</div></div>")
+    deposits = d.get("deposits")
+    dep_ret, dep_pnl = deposit_return(eq_krw, deposits)
+    if deposits:
+        # 사용자가 적은 총 입금액이 있으면 그걸 분모로(내가 넣은 돈 대비). 총자산은 현재환율 환산.
+        rcls = "pos" if (dep_ret or 0) >= 0 else "neg"
+        ret_disp = f"{dep_ret:+.2%}" if dep_ret is not None else "–"
+        pnl_bit = f" · 손익 ₩{dep_pnl:+,.0f}" if dep_pnl is not None else ""
+        p.append(f"<div><div class=k>누적수익률 <small>입금액 대비</small></div>"
+                 f"<div class='big {rcls}'>{ret_disp}</div>"
+                 f"<div class='sub2 muted'>입금 ₩{deposits['total_krw']:,.0f}{pnl_bit}</div></div>")
+    else:
+        rcls = "pos" if (total_ret or 0) >= 0 else "neg"
+        ret_disp = f"{total_ret:+.2%}" if total_ret is not None else "–"
+        seed_disp = (f"원금 ₩{seed_krw:,.0f} · 현재환율 환산" if seed_krw is not None
+                     else "원금 또는 FX 없음")
+        p.append(f"<div><div class=k>누적수익률 <small>원금대비</small></div>"
+                 f"<div class='big {rcls}'>{ret_disp}</div>"
+                 f"<div class='sub2 muted'>{seed_disp} · 입금액 미입력</div></div>")
     pcls = "pos" if (pnl_krw or 0) >= 0 else "neg"
     dcls = "pos" if (daily_krw or 0) >= 0 else "neg"
     pnl_disp = f"₩{float(pnl_krw):+,.0f}" if pnl_krw is not None else "–"
@@ -2596,6 +2694,7 @@ def _asset_html(d: dict) -> str:
     p.append(f"<div><div class=k>일손익 <small>₩환산</small></div>"
              f"<div class='big {dcls}'>{daily_disp}</div></div>")
     p.append("</div>")  # asset-grid
+    p.append(_deposit_form_html(deposits))
 
     # KR | US 원장 카드
     p.append("<div class=asset-books>")
@@ -4332,7 +4431,7 @@ def render(d: dict) -> str:
     parts.append(_value_html(d))
     parts.append(_system_html(d))
     parts.append('</div>')  # .tabs
-    parts.append(f"<div class=foot>Argus · 읽기전용 대시보드 · {datetime.fromtimestamp(now).strftime('%H:%M:%S')} 생성</div>")
+    parts.append(f"<div class=foot>Argus · 읽기전용 대시보드(입금액 입력만 저장) · {datetime.fromtimestamp(now).strftime('%H:%M:%S')} 생성</div>")
     parts.append("</div>")
     parts.append(TAB_JS)
     parts.append("</body></html>")
@@ -4355,6 +4454,40 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
+
+    def do_POST(self):  # noqa: N802
+        """유일한 쓰기: 총 입금액 저장(/deposits). 로컬 같은 출처 폼에서만 받는다.
+
+        DNS 리바인딩·다른 사이트의 교차 출처 POST 를 막으려고 Host 와 Origin 을 둘 다
+        127.0.0.1/localhost:포트 로 제한한다(Origin 없으면 거부 — 브라우저 폼은 늘 보낸다).
+        """
+        if self.path.split("?", 1)[0] != "/deposits":
+            self.send_response(404); self.end_headers(); return
+        port = self.server.server_address[1]
+        hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        origin = self.headers.get("Origin") or ""
+        if (self.headers.get("Host") or "") not in hosts or \
+                origin not in {f"http://{h}" for h in hosts}:
+            self.send_response(403); self.end_headers(); return
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if n < 0 or n > _DEPOSIT_BODY_MAX:
+            self.send_response(413); self.end_headers(); return
+        from urllib.parse import parse_qs
+        form = parse_qs(self.rfile.read(n).decode("utf-8", "replace"))
+        val = parse_deposit((form.get("total_krw") or [""])[0])
+        if val is None:
+            self.send_response(400)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.end_headers()
+            self.wfile.write("입금액 형식 오류 — 숫자(원)만 입력".encode("utf-8"))
+            return
+        save_deposits(val)
+        self.send_response(303)
+        self.send_header("Location", "/")
+        self.end_headers()
 
     def log_message(self, *a):  # 콘솔/로그 소음 억제
         pass
