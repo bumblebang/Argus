@@ -21,6 +21,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable
 
+from . import plain
 from .labels import asof_local_date
 
 OOS_START = date(2026, 12, 23)
@@ -217,9 +218,16 @@ def weekly_lines(res: dict) -> list[str]:
     main = (res.get("variants") or {}).get(res.get("main")) or {}
     o = main.get("oos") or {}
     tg = res.get("now_targets") or []
-    tail = f" · 그림자상 정리 대상 보유 {len(tg)}종" if tg else ""
-    return [f"무진전 정리 그림자 표본외: 발동 {o.get('fired', 0)}(확정 {o.get('final', 0)}) · "
-            f"평균 차이 {_pp(o.get('mean_delta'))} · {res.get('judge')}{tail}"]
+    tail = f" · 규칙대로면 지금 팔 보유 종목 {len(tg)}개" if tg else ""
+    head = f"'{MAIN[0]}거래일 안에 {MAIN[1]:.0%} 못 오르면 팔기' 모의"
+    d = o.get("mean_delta")
+    if not o.get("fired"):
+        what = "아직 해당 종목 없음"
+    else:
+        what = f"해당 {o['fired']}건" + (
+            "" if d is None else f", 실제보다 평균 {abs(d) * 100:.1f}%p {'나음' if d >= 0 else '못함'}")
+    return [f"{head}: {what} · "
+            f"{plain.progress(o.get('final') or 0, JUDGE_MIN_N, res.get('judge'))}{tail}"]
 
 
 def save(res: dict, data_dir: Path | str) -> None:

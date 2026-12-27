@@ -203,7 +203,7 @@ def test_score_and_verdict(tmp_path):
     assert not res["verdict"]["checks"]["n"] and not res["verdict"]["pass"]   # n<30
     md = AB.to_markdown(res)
     assert "B 도전자" in md and "R4" in md and "미통과" in md
-    assert AB.weekly_lines(res)[0].startswith("뇌A/B")
+    assert "도전자 +" in AB.weekly_lines(res)[0] and "아직 측정 중" in AB.weekly_lines(res)[0]
 
 
 def test_build_and_weekly_report_hook(tmp_path):

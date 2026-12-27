@@ -20,6 +20,7 @@ from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
+from . import plain
 from . import signals as S
 
 KST = timezone(timedelta(hours=9))
@@ -38,6 +39,9 @@ VARIANTS: list[tuple[str, str]] = [
     ("cheap10", "싼값 10"),
 ]
 NO_REPLAY = {"cheap5", "cheap10"}        # 과거 재무 기록이 없어 재연 불가
+_PLAIN = {"breadth": "전부 나눠 사기", "score5": "점수 상위 5종목", "conv5": "확신도 상위 5종목",
+          "lowvol5": "덜 출렁이는 5종목", "lowvol10": "덜 출렁이는 10종목",
+          "mixed5": "시장별 혼합 5종목", "cheap5": "가장 싼 5종목", "cheap10": "가장 싼 10종목"}
 LATEST_JSON = "value_basket_latest.json"
 LATEST_MD = "value_basket_latest.md"
 HISTORY_FILE = "value_stance_history.jsonl"
@@ -320,14 +324,15 @@ def weekly_lines(res: dict) -> list[str]:
         rows = [(vid, (r.get("oos") or {}).get("excess_pp"))
                 for vid, r in (m.get("variants") or {}).items()]
         rows = [x for x in rows if x[1] is not None]
-        lab = dict(VARIANTS)
+        head = f"저평가주 고르는 법 모의 비교({plain.market(mkt)}, 지수 대비)"
         br = (m["variants"].get("breadth") or {}).get("oos") or {}
         if not rows:
-            lines.append(f"묶음 {mkt}: 표본 외 데이터 없음({res.get('oos_start')} 시작)")
+            lines.append(f"{head}: 아직 데이터 없음({res.get('oos_start')} 시작)")
             continue
         rows.sort(key=lambda x: -x[1])
-        lines.append(f"묶음 {mkt} 표본외: 최상 {lab[rows[0][0]]} {rows[0][1]:+.1f}%p · "
-                     f"최하 {lab[rows[-1][0]]} {rows[-1][1]:+.1f}%p · 분산 {_p(br.get('excess_pp'), False)}")
+        lines.append(f"{head}: 1등 {_PLAIN[rows[0][0]]} {rows[0][1]:+.1f}%p · "
+                     f"꼴찌 {_PLAIN[rows[-1][0]]} {rows[-1][1]:+.1f}%p · "
+                     f"{_PLAIN['breadth']} {_p(br.get('excess_pp'), False)}")
     return lines
 
 

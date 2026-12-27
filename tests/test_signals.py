@@ -110,7 +110,8 @@ def test_run_registry_isolates_failing_signal_and_changes():
     assert "| ok | KR | a − b |" in md and "오류" in md
     prev = json.loads(json.dumps(res, default=str))
     prev["signals"]["ok"]["markets"]["KR"][0]["status"] = "effective"
-    assert S.status_changes(prev, res) == ["신호 ok [KR] a − b: effective → inconclusive"]
+    assert S.status_changes(prev, res) == [
+        "한국 · ok a − b: 도움 됨 → 판단 보류 (아직 차이가 뚜렷하지 않아요)"]
     assert S.status_changes(None, res) == []
 
 

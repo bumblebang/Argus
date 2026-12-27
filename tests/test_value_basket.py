@@ -137,7 +137,7 @@ def test_build_save_and_weekly_lines(tmp_path):
     assert kr["breadth"]["oos"]["from"] >= "2026-08-03"
     assert res["markets"]["KR"]["basket_now"] == 2
     lines = VB.weekly_lines(res)
-    assert len(lines) == 2 and lines[0].startswith("묶음 KR 표본외")
+    assert len(lines) == 2 and "(한국, 지수 대비): 1등" in lines[0]
     VB.save(res, tmp_path)
     md = (tmp_path / VB.LATEST_MD).read_text(encoding="utf-8")
     assert "저변동성 5" in md and "표본 외 시작 2026-08-03" in md

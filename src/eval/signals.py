@@ -22,6 +22,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from . import plain
 from .labels import asof_local_date, parse_asof, symbol_market
 from .stance_excess import BENCHMARKS, _window_return
 
@@ -298,7 +299,7 @@ def status_changes(prev: dict | None, cur: dict) -> list[str]:
         p = a.get(k)
         if p and p != s and ({p, s} & {"effective", "harmful"}):
             sid, mkt, name = k.split("|", 2)
-            lines.append(f"신호 {sid} [{mkt}] {name}: {p} → {s}")
+            lines.append(plain.signal_change(sid, mkt, name, p, s))
     return lines
 
 

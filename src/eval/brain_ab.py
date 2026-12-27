@@ -252,8 +252,15 @@ def to_markdown(res: dict) -> str:
 def weekly_lines(res: dict) -> list[str]:
     a, b = res["arms"]["A"], res["arms"]["B"]
     v = res.get("verdict") or {}
-    return [f"뇌A/B BUY n A{a['buy_n']}/B{b['buy_n']} · BUY−HOLD A {_pp(a['spread'].get('spread_pp'))}"
-            f" / B {_pp(b['spread'].get('spread_pp'))}%p · 판정 {'통과' if v.get('pass') else '측정중'}"]
+    head = "뇌 모의 대결(사자고 한 종목이 관망 종목보다 얼마나 나았나)"
+    if not a["buy_n"] and not b["buy_n"]:
+        return [f"{head}: 아직 채점할 결과 없음"]
+
+    def _arm(x: dict) -> str:
+        s = x["spread"].get("spread_pp")
+        return f"{'비교 불가' if s is None else f'{s:+.1f}%p'}({x['buy_n']}건)"
+    return [f"{head}: 현재 뇌 {_arm(a)} · 도전자 {_arm(b)} · "
+            f"{'결론: 도전자 통과' if v.get('pass') else '아직 측정 중'}"]
 
 
 def save(res: dict, data_dir: Path | str) -> None:

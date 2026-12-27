@@ -10,6 +10,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
+from .eval import plain
 from .eval import nav as N
 from .eval import sleeves as S
 from .eval.nav_recorder import DEFAULT_BENCH
@@ -147,7 +148,7 @@ def _pct(v, nd: int = 2) -> str:
 
 def weekly_report(store, data_dir: Path | str, cfg_raw: dict | None = None, *,
                   prev_signals: dict | None = None) -> tuple[str, list[str]]:
-    """(마크다운, ntfy 3줄). prev_signals = 지난주 signal_overview 결과(상태 변화 비교)."""
+    """(마크다운, ntfy 요약 줄). prev_signals = 지난주 signal_overview 결과(상태 변화 비교)."""
     perf = gather_perf(store, data_dir, cfg_raw)
     nav = perf["nav"]
     sl_w = sleeve_overview(store, nav, recent_days=7)
@@ -177,7 +178,7 @@ def weekly_report(store, data_dir: Path | str, cfg_raw: dict | None = None, *,
         if w.get("_check", {}).get("max_abs_residual", 0) > 0.01:
             md.append(f"| {b} | (대사 잔차 최대) | {w['_check']['max_abs_residual']:,.2f} | | |")
     sig = perf["signals"]
-    changes = []
+    changes, plain_changes = [], []
     if prev_signals:
         prev = {(r["id"], r["market"], r["name"]): r.get("status") for r in prev_signals.get("rows") or []}
         for r in sig["rows"]:
@@ -185,6 +186,8 @@ def weekly_report(store, data_dir: Path | str, cfg_raw: dict | None = None, *,
             if p and p != r.get("status"):
                 changes.append(f"{r['id']} [{r['market']}] {r['name']}: "
                                f"{STATUS_KO.get(p, p)} → {STATUS_KO.get(r['status'], r['status'])}")
+                plain_changes.append(plain.signal_change(r["id"], r["market"], r["name"],
+                                                         p, r["status"]))
     md += ["", f"## 신호 상태 (레지스트리 {sig.get('today') or '-'})", ""]
     eff = [r for r in sig["rows"] if r.get("status") == "effective"]
     harm = [r for r in sig["rows"] if r.get("status") == "harmful"]
@@ -198,16 +201,25 @@ def weekly_report(store, data_dir: Path | str, cfg_raw: dict | None = None, *,
     md += ["", "측정 전용 — 매매 경로 미연결. 계좌 수치이므로 공개 금지."]
 
     t = nav["TOTAL"]
-    line1 = (f"주간 TWR {_pct(t['w1']['twr'])} (KR {_pct(nav['KR']['w1']['twr'])} vs 지수 "
-             f"{_pct(nav['KR']['w1']['bench'])} · US {_pct(nav['US']['w1']['twr'])} vs "
-             f"{_pct(nav['US']['w1']['bench'])})")
+    total = t["w1"]["twr"]
+    lines = ["이번 주 수익률 " + ("데이터 없음" if total is None else f"{total * 100:+.1f}%")]
+    lines += [f"{plain.market(b)} {plain.vs_index(nav[b]['w1']['twr'], nav[b]['w1']['bench'])}"
+              for b in ("KR", "US")]
     if best_worst:
         best_worst.sort()
         lo, hi = best_worst[0], best_worst[-1]
-        line2 = (f"최대 기여 {hi[1]} {SLEEVE_KO[hi[2]]} {_pct(hi[0])} · "
-                 f"최대 손실 {lo[1]} {SLEEVE_KO[lo[2]]} {_pct(lo[0])}")
+
+        def _who(x) -> str:
+            return f"{plain.market(x[1])} {SLEEVE_KO[x[2]]} {x[0] * 100:+.1f}%p"
+        lines.append(f"가장 보탬 된 매매: {_who(hi)}"
+                     + (f" · 가장 부진: {_who(lo)}" if len(best_worst) > 1 else ""))
     else:
-        line2 = "슬리브 기여 데이터 없음"
-    line3 = ("신호 변화: " + "; ".join(changes[:2]) + (" 외" if len(changes) > 2 else "")) \
-        if changes else f"신호 변화 없음 (유효 {len(eff)} · 역효과 {len(harm)})"
-    return "\n".join(md) + "\n", [line1, line2, line3]
+        lines.append("매매별 기여: 데이터 없음")
+    if plain_changes:
+        lines.append(f"판단 성적 변화 {len(plain_changes)}건")
+        lines += [f"- {c}" for c in plain_changes[:2]]
+        if len(plain_changes) > 2:
+            lines.append(f"- 외 {len(plain_changes) - 2}건")
+    else:
+        lines.append(f"판단 성적: 지난주와 같음 (도움 됨 {len(eff)} · 역효과 {len(harm)})")
+    return "\n".join(md) + "\n", lines

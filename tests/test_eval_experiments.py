@@ -69,7 +69,7 @@ def test_evaluate_kills_and_alerts_with_rollback_hint(tmp_path):
     res = evaluate_experiments(store=store, data_dir=data, registry_path=reg)
     assert res["evaluated"][0]["status"] == "kill"
     lines = alert_lines(res, [])
-    assert any("kill" in ln for ln in lines)
+    assert any("중단 기준에 걸렸어요" in ln and "미국 '강세' 종목이" in ln for ln in lines)
     assert any("stance_feedback: false" in ln for ln in lines)
     assert reg.read_text(encoding="utf-8") == defs_before        # 정의 파일 불변
     # 이미 kill → 다음 실행은 채점·알림 없음

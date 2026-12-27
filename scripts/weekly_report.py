@@ -1,6 +1,6 @@
 """0-F 주간 리포트 — `argus weekly` / `python scripts/weekly_report.py` (토 09:00 ArgusWeeklyReport).
 
-  argus weekly               # data/weekly_report.md + data/reports/weekly_YYYY-MM-DD.md + ntfy 3줄
+  argus weekly               # data/weekly_report.md + data/reports/weekly_YYYY-MM-DD.md + ntfy 요약
   argus weekly --no-push     # 푸시 없이
 직전에 run_weekly_report.bat 가 nav-backfill --sleeves --apply(슬리브 현재까지 갱신)와
 signals 를 먼저 돌린다. 계좌 수치라 공개 페이지·저장소에는 싣지 않는다(data/ 는 gitignore).
@@ -33,8 +33,10 @@ def _push(title: str, message: str, cfg_raw: dict) -> bool:
         return False
     try:
         import requests
+
+        from src.eval.plain import title_header
         r = requests.post(f"https://ntfy.sh/{topic}", data=message.encode("utf-8"),
-                          headers={"Title": title}, timeout=5)
+                          headers={"Title": title_header(title)}, timeout=5)
         return 200 <= int(r.status_code) < 300
     except Exception:  # noqa: BLE001
         return False
@@ -126,10 +128,14 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError:
             prev = None
     md, lines = weekly_report(store, data, cfg.raw, prev_signals=prev)
+    n_main = len(lines)
     md, lines = _with_basket(md, lines, data)
     md, lines = _with_brain_ab(md, lines, data)
     md, lines = _with_noprog(md, lines, data)
     md, lines = _with_exits(md, lines, data)
+    if len(lines) > n_main:
+        lines[n_main:] = ["", "[참고용 측정 — '결론'이 뜰 때만 보면 돼요]",
+                          *(f"- {ln}" for ln in lines[n_main:])]
     (data / "weekly_report.md").write_text(md, encoding="utf-8")
     arch = data / "reports"
     arch.mkdir(parents=True, exist_ok=True)
@@ -139,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
     for ln in lines:
         print("[ntfy]", ln)
     if not args.no_push:
-        ok = _push("Argus weekly report", "\n".join(lines), cfg.raw)   # 헤더는 latin-1 만 — 한글 제목은 전송 예외
+        ok = _push("Argus 주간 성적표", "\n".join(lines), cfg.raw)
         print(f"푸시 {'OK' if ok else '실패/토픽없음'}")
     return 0
 

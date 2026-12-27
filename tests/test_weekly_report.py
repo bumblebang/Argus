@@ -4,6 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import weekly_report as W  # noqa: E402
+from src.eval.plain import title_header  # noqa: E402
 
 
 def test_weekly_main_writes_and_push_title_is_latin1(tmp_path, monkeypatch):
@@ -18,5 +19,5 @@ def test_weekly_main_writes_and_push_title_is_latin1(tmp_path, monkeypatch):
     assert list((tmp_path / "data" / "reports").glob("weekly_*.md"))
     assert (tmp_path / "data" / W.PREV_SIGNALS).is_file()
     title, msg = sent[0]
-    title.encode("latin-1")                       # 한글 제목이면 requests 가 전송 전에 예외
-    assert len(msg.splitlines()) == 3
+    title_header(title).encode("latin-1")         # 한글 제목이면 requests 가 전송 전에 예외
+    assert len(msg.splitlines()) == 5
