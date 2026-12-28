@@ -14,6 +14,7 @@
   B5. claude 인증 만료 임박(D-3~) — `claude auth status` 의 loginExpiresAt(6h 캐시)
        뇌: 마지막 brain_done 이후 에러 N건 / Athena·밸류 스캔: 마지막 실행이 done 0·failed>0
        시간 창이 아니라 '성공 기록'으로만 풀린다(재기동·휴장으로 꺼지지 않음).
+  B7. 휴장일 캘린더 미갱신 — 올해(12월에는 다음 해까지) 날짜가 비어 있음
   B6. bot.db 백업 낡음/없음 — config db_backup.dir 최신 bot_*.db 가 max_age_hours(36) 초과
   C. (레거시 폴백) DB 최근 인증 에러 — mode 파일 없을 때
 
@@ -54,6 +55,7 @@ for _s in (sys.stdout, sys.stderr):
 from src.agents.llm import is_bridge_armed  # noqa: E402
 from src.engine import brain_mode as bm  # noqa: E402
 from src.exit_reasons import exit_reason_ko  # noqa: E402
+from src.market_hours import calendar_missing_years  # noqa: E402
 from src.market_status_crosscheck import crosscheck_reasons  # noqa: E402
 from src.session_policy import any_market_tradable, trading_sessions_from_raw  # noqa: E402
 from src.ops_playbook import actions_for, format_push_body  # noqa: E402
@@ -875,6 +877,13 @@ def _db_backup_reasons(now: float, cfg_raw: dict | None) -> list[str]:
         return []
 
 
+def _calendar_reasons(now: float) -> list[str]:
+    """휴장일 표가 비어 있으면 휴장일에도 장이 열린 것으로 판정한다 — 해가 바뀌기 전에 알린다."""
+    dt = datetime.fromtimestamp(now, ZoneInfo("Asia/Seoul"))
+    gaps = {m: calendar_missing_years(m, dt) for m in ("KR", "US")}
+    return [f"휴장일 캘린더 미갱신: {m} {'·'.join(ys)}년" for m, ys in gaps.items() if ys]
+
+
 def main() -> int:
     now = time.time()
     hb_age, hb = _read_heartbeat(now)
@@ -937,6 +946,7 @@ def main() -> int:
     )
     reasons.extend(crosscheck_reasons(now))
     reasons.extend(_db_backup_reasons(now, cfg_raw))
+    reasons.extend(_calendar_reasons(now))
     if not auth_expired:
         reasons.extend(expiry_reasons)
     next_actions = actions_for(reasons, brain_mode=mode)

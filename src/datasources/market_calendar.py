@@ -5,6 +5,10 @@ GET /api/v1/market-calendar/{country} 가 세션별 운영시간을 주므로 �
 data/market_sessions.json 에 epoch 구간으로 캐시한다. market_hours.current_session
 이 이 캐시를 읽어 현재 세션명을 판정한다. 실패는 전부 무시(폴백은 is_open).
 
+"날짜는 있고 세션은 전부 없음"은 실패가 아니라 휴장 통보다 — 세션 캐시는 건드리지 않고
+날짜별 목록(data/market_holidays.json)에만 적는다. 미국 '오늘'은 현지보다 먼저 넘어가므로
+세션 캐시를 덮으면 진행 중인 세션이 사라진다. market_hours.holidays 가 이 목록을 읽는다.
+
 응답 스키마(openapi.json 확인):
 - KR: today.integrated.{preMarket, regularMarket, afterMarket}  (integrated 가 null 이면 휴장)
 - US: today.{dayMarket, preMarket, regularMarket, afterMarket}
@@ -15,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from datetime import date as Date
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -59,6 +64,8 @@ def fetch_sessions(client, market: str) -> dict:
     date = today.get("date")
     # KR: today.integrated 아래에 세션(휴장이면 integrated=null). US: today 바로 아래.
     container = (today.get("integrated") or {}) if m == "KR" else today
+    # 세션 값이 하나도 없으면 휴장. 값은 있는데 시각을 못 읽은 것은 휴장이 아니다.
+    closed = bool(date) and all(container.get(k) is None for k, _ in _SESSION_MAP)
     sessions: list[dict] = []
     for api_key, name in _SESSION_MAP:
         sess = container.get(api_key)
@@ -69,7 +76,7 @@ def fetch_sessions(client, market: str) -> dict:
         if start is None or end is None:
             continue
         sessions.append({"name": name, "start": start, "end": end})
-    return {"market": m, "date": date, "sessions": sessions}
+    return {"market": m, "date": date, "sessions": sessions, "closed": closed}
 
 
 def load_sessions() -> dict:
@@ -89,6 +96,47 @@ def save_sessions(cache: dict) -> None:
         os.replace(tmp, CACHE_PATH)
     except OSError as e:
         log.warning("세션 캐시 저장 실패(무시): %s", e)
+
+
+def note_day(market: str, day: str | None, *, closed: bool) -> bool:
+    """토스가 알려 준 그 날짜의 개·휴장을 남긴다. 목록이 바뀌었으면 True.
+
+    주말은 적지 않는다(요일로 안다). 거래일은 정적 표나 이전 통보와 다를 때만 적는다 —
+    잘못 적힌 휴장은 다음 정상 응답이 지운다.
+    """
+    from .. import market_hours as mh
+    try:
+        if Date.fromisoformat(str(day)).weekday() >= 5:
+            return False
+    except ValueError:
+        return False
+    declared = mh.load_declared()
+    entry = declared.get(market)
+    if entry is None:
+        return False
+    before = {k: set(v) for k, v in entry.items()}
+    static_closed = day in mh.HOLIDAYS.get(market, set())
+    if closed:
+        entry["open"].discard(day)
+        if not static_closed:
+            entry["closed"].add(day)
+    else:
+        entry["closed"].discard(day)
+        if static_closed:
+            entry["open"].add(day)
+    if entry == before:
+        return False
+    out = {m: {k: sorted(v) for k, v in e.items()} for m, e in declared.items()}
+    path = mh._HOLIDAY_CACHE
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as e:
+        log.warning("휴장일 목록 저장 실패(무시): %s", e)
+        return False
+    return True
 
 
 def _same_kst_day(epoch: float | None) -> bool:
@@ -126,6 +174,12 @@ def refresh_sessions(client, markets=("KR", "US")) -> dict:
         try:
             entry = fetch_sessions(client, m)
             names = [s["name"] for s in entry.get("sessions", [])]
+            if entry.pop("closed", False):
+                if note_day(m, entry["date"], closed=True):
+                    log.warning("%s %s 휴장 — 토스 통보로 휴장일 목록에 추가", m, entry["date"])
+                else:
+                    log.info("%s %s 휴장(토스) — 세션 캐시 유지", m, entry["date"])
+                continue
             if not names:
                 log.warning("%s 세션표 빈 응답 — 기존 캐시 유지", m)
                 continue
@@ -134,6 +188,7 @@ def refresh_sessions(client, markets=("KR", "US")) -> dict:
                 try:
                     retry = fetch_sessions(client, m)
                     if retry.get("sessions"):
+                        retry.pop("closed", None)
                         entry = retry
                 except Exception as e:
                     log.warning("%s 세션표 재조회 실패: %s", m, e)
@@ -146,6 +201,8 @@ def refresh_sessions(client, markets=("KR", "US")) -> dict:
         except Exception as e:
             log.warning("%s 세션표 조회 실패(스킵): %s", m, e)
             continue
+        if note_day(m, entry.get("date"), closed=False):
+            log.warning("%s %s 거래일 — 토스 통보로 휴장일 목록을 정정", m, entry.get("date"))
         entry["fetched"] = time.time()
         cache[m] = entry
         changed = True

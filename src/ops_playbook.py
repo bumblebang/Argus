@@ -23,6 +23,9 @@ def actions_for(reasons: list[str], *, brain_mode: str = "ok") -> list[str]:
         add("watch 재기동 또는 gateway.refresh_market_sessions — data/market_sessions.json 확인")
         add("US: FINNHUB_API_KEY·Yahoo marketState vs 토스 calendar 대조")
 
+    if any("휴장일 캘린더" in r for r in reasons):
+        add("src/market_hours.py HOLIDAYS 에 해당 연도 휴장일 추가 후 배포(NYSE·KRX 공지 기준)")
+
     if any("인증" in r for r in reasons) or mode == "auth_needed":
         add("scripts\\claude_login.bat 로 재로그인 후 다음 사이클 대기")
 
