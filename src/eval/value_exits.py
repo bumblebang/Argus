@@ -21,6 +21,7 @@ from datetime import date
 from pathlib import Path
 from typing import Callable, Iterable
 
+from . import plain
 from .value_noprog import _local_date, _pct, _pp
 
 RULE_START = date(2026, 12, 22)
@@ -233,8 +234,16 @@ def to_markdown(res: dict) -> str:
 
 def weekly_lines(res: dict) -> list[str]:
     t = res["trail"]
-    return [f"밸류 트레일 청산 {t['n']}건(소급 {t['backfill']} 별도) · 이익 보전 {_keep(t['mean_keep'])} · "
-            f"20일 후 {_pct(t['after']['20'])} · {res['judge']}"]
+    head = "고점에서 밀릴 때 팔기(밸류 실제 매도)"
+    if not t["n"]:
+        what = "아직 매도 없음"
+    else:
+        what = f"{t['n']}건"
+        if t["mean_keep"] is not None:
+            what += f", 최고 수익의 {_keep(t['mean_keep'])} 지킴"
+        if t["after"]["20"] is not None:
+            what += f", 판 뒤 20거래일간 {_pct(t['after']['20'])}"
+    return [f"{head}: {what} · {plain.progress(t['final'], JUDGE_MIN_N, res['judge'])}"]
 
 
 def save(res: dict, data_dir: Path | str) -> None:

@@ -88,11 +88,12 @@ def test_weekly_report_lines_and_changes(store, tmp_path):
     prev = {"rows": [{"id": "a", "market": "KR", "name": "x − y", "status": "inconclusive"}]}
     md, lines = P.weekly_report(store, tmp_path, {}, prev_signals=prev)
     assert "## 수익률" in md and "| KR | 밸류 |" in md and "유효 1 · 역효과 0" in md
-    assert len(lines) == 3 and lines[0].startswith("주간 TWR")
-    assert "최대 기여 KR 밸류" in lines[1]
-    assert lines[2] == "신호 변화: a [KR] x − y: 판단 보류 → 유효"
+    assert lines[0].startswith("이번 주 수익률") and lines[1].startswith("한국 ")
+    assert "가장 보탬 된 매매: 한국 밸류" in lines[3]
+    assert lines[4:] == ["판단 성적 변화 1건",
+                         "- 한국 · a x − y: 판단 보류 → 도움 됨 (기대대로 맞고 있어요)"]
     _, lines2 = P.weekly_report(store, tmp_path, {}, prev_signals=None)
-    assert lines2[2].startswith("신호 변화 없음")
+    assert lines2[4].startswith("판단 성적: 지난주와 같음")
 
 
 def test_dashboard_perf_card_renders(store, tmp_path):

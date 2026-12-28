@@ -110,7 +110,7 @@ def test_build_splits_oos_and_lists_now_targets():
     assert {r["symbol"] for r in res["now_targets"]} == {"000001", "000002"}
     md = NP.to_markdown(res)
     assert "무진전 정리 그림자" in md and "000002" in md
-    assert NP.weekly_lines(res)[0].startswith("무진전 정리 그림자 표본외: 발동 1")
+    assert "못 오르면 팔기' 모의: 해당 1건" in NP.weekly_lines(res)[0]
 
 
 def test_build_survives_bars_failure():

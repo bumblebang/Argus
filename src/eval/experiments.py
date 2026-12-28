@@ -18,6 +18,7 @@ from typing import Any
 
 from ..eval_protocol import DEFAULT_PATH, apply_kill_rules, load_registry
 from .dossier_quality import dossier_stance
+from . import plain
 from .stance_excess import dossier_observations, stance_excess
 
 # dossier.<MKT>.bullish_minus_neutral_excess_pp — prompt_rev 한정 bullish−neutral 초과수익 차이
@@ -115,22 +116,41 @@ def bullish_floor_check(store, *, cfg: dict | None = None, prompt_rev: str | Non
 _ALERT_STATUSES = frozenset({"pass", "kill"})
 
 
+_NAME_KO = {"athena_sonnet55_high": "Athena 새 모델(Sonnet 5.5)",
+            "athena_stance_feedback": "Athena 에 자기 성적 알려주기"}
+
+
+def _experiment_line(c: dict) -> str:
+    """pass 는 '좋다'가 아니라 '중단 기준에 안 걸렸다'는 뜻 — 문구로 드러낸다."""
+    name = _NAME_KO.get(c.get("name")) or c.get("name") or c.get("id")
+    head = (f"⚠ 실험 '{name}': 중단 기준에 걸렸어요. 자동으로 꺼지지 않으니 확인이 필요해요"
+            if c.get("status") == "kill" else
+            f"실험 '{name}': 중단할 만큼 나쁘지 않아 계속해요")
+    kill = c.get("kill") or {}
+    m = _STANCE_SPREAD.match(str(kill.get("metric") or c.get("metric") or ""))
+    val = (c.get("last_metrics") or {}).get(m.group(0)) if m else None
+    if val is None or kill.get("op") != "<" or kill.get("threshold") is None:
+        return f"{head} — {c.get('status_reason')}"
+    diff = f"{abs(val):.1f}%p {'좋음' if val >= 0 else '나쁨'}"
+    return (f"{head} — {plain.market(m.group(1))} '강세' 종목이 '중립'보다 {diff} "
+            f"(중단 기준 {float(kill['threshold']):+.2f}%p 미만, 표본 {c.get('last_n')}건)")
+
+
 def alert_lines(result: dict, floor_hits: list[dict]) -> list[str]:
     """푸시 본문 줄 — pass/kill 전이·하한 위반만(변화 없으면 빈 목록)."""
     lines = []
     for c in result.get("changed") or []:
         if c.get("status") not in _ALERT_STATUSES:
             continue
-        lines.append(f"실험 {c.get('name') or c.get('id')}: {c.get('status')} — "
-                     f"{c.get('status_reason')}")
+        lines.append(_experiment_line(c))
         if c.get("status") == "kill" and "athena" in (c.get("touches") or []):
             lines.append("  → 되돌리기: config.yaml athena.stance_feedback: false")
     for h in floor_hits:
         prev = (f", 이전 판본 {h['other_share']:.0%}" if h.get("other_share") is not None
                 else "")
-        lines.append(f"도시에 bullish 비중 [{h['market']}] {h['share']:.0%} "
-                     f"({h['bullish']}/{h['fresh']}{prev}) < 하한 {h['floor']:.0%} — "
-                     "성적 피드백 과보정 의심")
+        lines.append(f"{plain.market(h['market'])} · Athena 가 '강세'로 본 종목이 {h['share']:.0%}뿐이에요 "
+                     f"({h['bullish']}/{h['fresh']}{prev}, 하한 {h['floor']:.0%}) — "
+                     "너무 깐깐해져(과보정) 매수 후보가 마를 수 있어요")
     return lines
 
 

@@ -23,6 +23,7 @@ from src import paths as _paths  # noqa: E402
 from src.agents.athena import ATHENA_PROMPT_REV  # noqa: E402
 from src.config import load_config  # noqa: E402
 from src.engine.store import Store  # noqa: E402
+from src.eval.plain import title_header  # noqa: E402
 from src.eval.experiments import (alert_lines, bullish_floor_check,  # noqa: E402
                                   dedupe_daily, evaluate_experiments)
 
@@ -37,7 +38,7 @@ def _push(title: str, message: str, cfg_raw: dict) -> bool:
     try:
         import requests
         r = requests.post(f"https://ntfy.sh/{topic}", data=message.encode("utf-8"),
-                          headers={"Title": title}, timeout=5)
+                          headers={"Title": title_header(title)}, timeout=5)
         return 200 <= int(r.status_code) < 300
     except Exception:
         return False
@@ -74,7 +75,8 @@ def main() -> int:
     lines = dedupe_daily(alert_lines(result, floor_hits) + sig_lines,
                          DATA / "eval_experiments_push_state.json")
     if lines and not args.no_push:
-        ok = _push("Argus eval", "\n".join(lines), cfg.raw)
+        ok = _push("Argus 판단 성적 변화",
+                   "\n".join([*lines, "", "측정용이라 매매에 자동 반영되지 않아요."]), cfg.raw)
         print(f"푸시 {'OK' if ok else '실패/토픽없음'}: {len(lines)}줄")
     return 0
 

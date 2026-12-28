@@ -139,7 +139,7 @@ def test_load_and_empty_build(tmp_path):
     got = {p["symbol"]: p for p in VX.load_value_positions(c)}
     assert set(got) == {"A", "B", "D"} and got["A"]["trail_peak"] == 12.5
     res = VX.build([], lambda s, m: [])
-    assert "표본 부족" in VX.weekly_lines(res)[0] and "밸류 매도 추적" in VX.to_markdown(res)
+    assert "아직 매도 없음 · 아직 판단하기 일러요 (0/" in VX.weekly_lines(res)[0] and "밸류 매도 추적" in VX.to_markdown(res)
 
 
 def test_weekly_report_appends_section(tmp_path):
