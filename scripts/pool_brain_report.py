@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT))
 from src.agents import serve_policy as serve  # noqa: E402
 from src.config import load_config  # noqa: E402
 from src.engine.store import Store  # noqa: E402
-from src.market_hours import HOLIDAYS  # noqa: E402
+from src.market_hours import holidays  # noqa: E402
 from src.strategy_scores import (  # noqa: E402
     load_strategy_scores, pad_score, strategy_scores_stale,
 )
@@ -33,8 +33,8 @@ GAP_WAKE_REASONS = ("gap_rebound_scan", "nxt_gap_scan")
 
 
 def _trading_days(n: int, *, now: float, market: str = "KR") -> list[str]:
-    """최근 n 거래일(로컬 날짜 문자열, 과거→현재). 주말·정적 휴장일 제외."""
-    hol = HOLIDAYS.get(market, set())
+    """최근 n 거래일(로컬 날짜 문자열, 과거→현재). 주말·휴장일 제외."""
+    hol = holidays().get(market, set())
     out: list[str] = []
     d = datetime.fromtimestamp(now)
     while len(out) < n and len(out) < 400:

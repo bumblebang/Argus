@@ -1,19 +1,23 @@
 """장중 여부 판단 (정규장 기준 + 정적 휴장일 캘린더).
 
 휴장일을 모르면 상주 데몬이 휴장에 폴링·뇌 각성(세션 한도 낭비)을 한다.
-정적 캘린더는 연 1회 갱신 필요 — 동적 보강(토스 MarketInfo API)은 후속.
+휴장 판정 = 정적 캘린더(HOLIDAYS, 연 1회 손갱신) + 토스가 알려 준 휴장일(data/
+market_holidays.json, datasources.market_calendar 가 기록). 둘이 다르면 토스를 따른다.
 """
 from __future__ import annotations
 
 import json
 from collections.abc import Iterable
-from datetime import datetime, time, timezone
+from datetime import date, datetime, time, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 _KST = ZoneInfo("Asia/Seoul")
 # 세션 인지 캐시(datasources.market_calendar.refresh_sessions 가 하루 1회 채움).
 _SESSIONS_CACHE = Path("data/market_sessions.json")
+# 토스가 날짜별로 알려 준 개·휴장 — {"KR": {"closed": [...], "open": [...]}, "US": {...}}.
+# closed 는 임시공휴일 등 정적 표에 없는 휴장, open 은 정적 표가 틀린 거래일.
+_HOLIDAY_CACHE = Path("data/market_holidays.json")
 
 _SESSIONS = {
     # market: (tz, open, close)
@@ -35,8 +39,19 @@ HOLIDAYS: dict[str, set[str]] = {
         "2026-09-07",  # Labor Day
         "2026-11-26",  # Thanksgiving
         "2026-12-25",  # Christmas
+        # NYSE 2027 (확정 캘린더)
+        "2027-01-01",  # New Year's Day
+        "2027-01-18",  # MLK Day
+        "2027-02-15",  # Washington's Birthday
+        "2027-03-26",  # Good Friday
+        "2027-05-31",  # Memorial Day
+        "2027-06-18",  # Juneteenth(6/19=토) 대체휴장
+        "2027-07-05",  # Independence Day(7/4=일) 대체휴장
+        "2027-09-06",  # Labor Day
+        "2027-11-25",  # Thanksgiving
+        "2027-12-24",  # Christmas(12/25=토) 대체휴장
     },
-    # KRX 2026 (베스트에포트 — 임시공휴일 등 변동 시 갱신)
+    # KRX (베스트에포트 — 월력요항 + 연말 휴장. 임시공휴일은 토스 응답으로 보강된다)
     "KR": {
         "2026-01-01",              # 신정
         "2026-02-16", "2026-02-17", "2026-02-18",  # 설 연휴
@@ -45,14 +60,57 @@ HOLIDAYS: dict[str, set[str]] = {
         "2026-05-05",              # 어린이날
         "2026-05-25",              # 부처님오신날(5/24=일) 대체
         "2026-06-03",              # 전국동시지방선거
+        "2026-07-17",              # 제헌절(2026년 공휴일 재지정)
         "2026-08-17",              # 광복절(8/15=토) 대체
         "2026-09-24", "2026-09-25",  # 추석 연휴
         "2026-10-05",              # 개천절(10/3=토) 대체
         "2026-10-09",              # 한글날
         "2026-12-25",              # 성탄절
         "2026-12-31",              # KRX 연말 휴장
+        # 2027
+        "2027-01-01",              # 신정
+        "2027-02-08", "2027-02-09",  # 설 연휴(2/7=일) + 대체
+        "2027-03-01",              # 삼일절
+        "2027-05-03",              # 노동절(5/1=토) 대체
+        "2027-05-05",              # 어린이날
+        "2027-05-13",              # 부처님오신날
+        "2027-07-19",              # 제헌절(7/17=토) 대체
+        "2027-08-16",              # 광복절(8/15=일) 대체
+        "2027-09-14", "2027-09-15", "2027-09-16",  # 추석 연휴
+        "2027-10-04",              # 개천절(10/3=일) 대체
+        "2027-10-11",              # 한글날(10/9=토) 대체
+        "2027-12-27",              # 성탄절(12/25=토) 대체
+        "2027-12-31",              # KRX 연말 휴장
     },
 }
+
+
+def load_declared() -> dict[str, dict[str, set[str]]]:
+    """토스가 알려 준 날짜별 개·휴장. 파일이 없거나 깨졌으면 빈 값 — 예외를 던지지 않는다."""
+    try:
+        raw = json.loads(_HOLIDAY_CACHE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = {}
+    out: dict[str, dict[str, set[str]]] = {}
+    for m in _SESSIONS:
+        entry = raw.get(m) if isinstance(raw, dict) else None
+        entry = entry if isinstance(entry, dict) else {}
+        out[m] = {k: {str(d) for d in (entry.get(k) or [])}
+                  if isinstance(entry.get(k), list) else set()
+                  for k in ("closed", "open")}
+    return out
+
+
+def holidays() -> dict[str, set[str]]:
+    """시장별 휴장일 전체(정적 + 토스). 토스가 거래일이라고 알려 준 날은 뺀다."""
+    declared = load_declared()
+    return {m: (HOLIDAYS.get(m, set()) | declared[m]["closed"]) - declared[m]["open"]
+            for m in _SESSIONS}
+
+
+def _is_closed_day(market: str, d: date) -> bool:
+    """주말이거나 휴장일."""
+    return d.weekday() >= 5 or d.isoformat() in holidays().get(market, set())
 
 
 def _local_now(market: str, now: datetime | None) -> datetime:
@@ -65,11 +123,24 @@ def is_holiday(market: str, now: datetime | None = None) -> bool:
     if market not in _SESSIONS:
         return False
     local = _local_now(market, now)
-    return local.date().isoformat() in HOLIDAYS.get(market, set())
+    return local.date().isoformat() in holidays().get(market, set())
+
+
+def calendar_missing_years(market: str, now: datetime | None = None) -> list[str]:
+    """정적 캘린더에 비어 있는 해. 올해를 보고, 12월에는 다음 해도 미리 본다.
+
+    해가 바뀐 뒤에 알면 1월 1일을 이미 거래일로 판정한 다음이다.
+    """
+    if market not in _SESSIONS:
+        return []
+    local = _local_now(market, now)
+    years = [local.year] + ([local.year + 1] if local.month == 12 else [])
+    have = {d[:4] for d in HOLIDAYS.get(market, set())}
+    return [str(y) for y in years if str(y) not in have]
 
 
 def calendar_covers(market: str, now: datetime | None = None) -> bool:
-    """휴장일 캘린더가 '그 시장 기준 올해'를 담고 있는지.
+    """휴장일 캘린더가 '그 시장 기준 올해'(12월에는 다음 해까지)를 담고 있는지.
 
     HOLIDAYS 는 손으로 채우는 정적 캘린더라 연 1회 갱신이 필요하다. 갱신을 놓친 채
     해가 바뀌면 is_open 이 요일만 보게 되어(휴장일 집합이 비어 있으므로) 데몬이 휴장에도
@@ -78,17 +149,14 @@ def calendar_covers(market: str, now: datetime | None = None) -> bool:
     """
     if market not in _SESSIONS:
         return False
-    year = str(_local_now(market, now).year)
-    return any(d.startswith(year) for d in HOLIDAYS.get(market, set()))
+    return not calendar_missing_years(market, now)
 
 
 def is_open(market: str, now: datetime | None = None) -> bool:
     if market not in _SESSIONS:
         return False
     local = _local_now(market, now)
-    if local.weekday() >= 5:  # 토/일
-        return False
-    if local.date().isoformat() in HOLIDAYS.get(market, set()):
+    if _is_closed_day(market, local.date()):
         return False
     open_t, close_t = _SESSIONS[market][1], _SESSIONS[market][2]
     return open_t <= local.time() <= close_t
@@ -100,7 +168,7 @@ def within_after_close(market: str, hours: float, now: datetime | None = None) -
         return False
     tzname, _open_t, close_t = _SESSIONS[market]
     now = now.astimezone(ZoneInfo(tzname)) if now else datetime.now(ZoneInfo(tzname))
-    if now.weekday() >= 5 or now.date().isoformat() in HOLIDAYS.get(market, set()):
+    if _is_closed_day(market, now.date()):
         return False
     close_dt = now.replace(hour=close_t.hour, minute=close_t.minute,
                            second=0, microsecond=0)
@@ -171,7 +239,7 @@ def near_session_end(market: str, minutes: int = 5, now: datetime | None = None,
         return False
     tzname, _open_t, close_t = _SESSIONS[market]
     local = now.astimezone(ZoneInfo(tzname)) if now else datetime.now(ZoneInfo(tzname))
-    if local.weekday() >= 5 or local.date().isoformat() in HOLIDAYS.get(market, set()):
+    if _is_closed_day(market, local.date()):
         return False
     close_dt = local.replace(hour=close_t.hour, minute=close_t.minute,
                              second=0, microsecond=0)

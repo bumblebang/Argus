@@ -25,6 +25,12 @@ def _isolate_fear_history(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_holiday_cache(tmp_path, monkeypatch):
+    """토스 통보 휴장일 목록을 tmp 로 돌린다 — 세션 갱신 테스트가 운영 파일을 쓰지 않게."""
+    monkeypatch.setattr("src.market_hours._HOLIDAY_CACHE", tmp_path / "market_holidays.json")
+
+
+@pytest.fixture(autouse=True)
 def _sod_snap_when_closed(monkeypatch):
     """SoD 첫 스냅은 장중에 거부된다 — PaperAccount 경로만 휴장으로 고정.
 

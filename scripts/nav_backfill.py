@@ -98,7 +98,8 @@ def main(argv: list[str] | None = None) -> int:
 
     def fetch_history(sym, **kw):
         return _fetch(sym, max_age_hours=HIST_MAX_AGE_H, **kw)
-    from src.market_hours import HOLIDAYS
+    from src.market_hours import holidays as all_holidays
+    hol = all_holidays()
 
     cfg = load_config(root / "config.yaml")
     ncfg = nav_cfg(cfg.raw)
@@ -148,8 +149,8 @@ def main(argv: list[str] | None = None) -> int:
         qty_now = {str(it["symbol"]): float(it["qty"]) for it in items if it.get("market") == book}
         anchors = load_anchors(store, book, since_ts)
         lag, st = B.pick_lag(book, txs, anchors, cash_now=cash_now, qty_now=qty_now,
-                             now_ts=now_ts, holidays=HOLIDAYS)
-        effs = B.effects(txs, book, {book: lag}, HOLIDAYS)
+                             now_ts=now_ts, holidays=hol)
+        effs = B.effects(txs, book, {book: lag}, hol)
         print(f"\n[{book}] 결제지연 lag={lag}영업일 · 현금 기준점 {st['n']}개 오차 중앙값 "
               f"{st.get('median_abs') if st.get('median_abs') is None else round(st['median_abs'], 2)}"
               f" · 평균 {None if st['mae'] is None else round(st['mae'], 2)}"

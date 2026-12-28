@@ -103,7 +103,8 @@ def record_due(book: str, now_ts: float, holidays: dict | None = None) -> str | 
     KR: KST 거래일 20:10 이후 그날. US: ET 거래일 17:00 이후 그 세션일(KST 로는 다음 날 아침).
     """
     if holidays is None:
-        from ..market_hours import HOLIDAYS as holidays  # noqa: N811
+        from ..market_hours import holidays as all_holidays
+        holidays = all_holidays()
     if book == "KR":
         local, after = datetime.fromtimestamp(now_ts, KST), KR_RECORD_AFTER
     elif book == "US":

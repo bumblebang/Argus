@@ -55,7 +55,7 @@ from src.universe_roll import core_refresh, mover_scan
 from src.agents.features import wake_has_gap_scan
 from src.session_policy import (make_tradable_fn, market_value_due, trading_sessions_from_raw,
                                 value_sessions_from_raw)
-from src.market_hours import is_tradable, calendar_covers
+from src.market_hours import is_tradable, calendar_covers, calendar_missing_years
 from src.live_slice import build_fast_slice, apply_fast_slice
 from src.datasources.dart import fetch_recent_disclosures, fetch_earnings_actuals
 from src.datasources.earnings import dday_of, fetch_us_results
@@ -326,16 +326,18 @@ def _start_value_timer(worker, cfg, markets) -> threading.Event:
 
 
 def _check_calendar_coverage(markets, store=None) -> list:
-    """휴장일 캘린더가 올해를 담고 있는지 점검. 미커버 시장은 ERROR 로그 + 이벤트.
+    """휴장일 캘린더가 올해(12월에는 다음 해까지)를 담고 있는지 점검. 미커버 시장은 ERROR
+    로그 + 이벤트. 폰 푸시는 alert_check 가 같은 함수로 따로 판정한다.
 
     정적 캘린더(market_hours.HOLIDAYS)는 연 1회 손갱신이라, 해가 바뀌면 is_open 이 요일만
     보게 되어 휴장일에도 폴링·뇌 각성·주문 시도가 일어난다. 조용히 지나치지 않게 기동 시와
     주기(세션 갱신 스레드)마다 확인한다. 반환: 미커버 시장 목록."""
     missing = [m for m in markets if not calendar_covers(m)]
     if missing:
-        log.error("휴장일 캘린더 미갱신 — %s 의 올해 휴장일이 없습니다. "
+        log.error("휴장일 캘린더 미갱신 — %s 휴장일이 없습니다. "
                   "src/market_hours.py HOLIDAYS 를 갱신하세요(미갱신 시 휴장일에도 "
-                  "폴링·뇌 각성·주문 시도가 발생).", ", ".join(missing))
+                  "폴링·뇌 각성·주문 시도가 발생).",
+                  ", ".join(f"{m} {'·'.join(calendar_missing_years(m))}년" for m in missing))
         if store is not None:
             try:
                 store.log_event("calendar_stale", None, {"markets": missing})
