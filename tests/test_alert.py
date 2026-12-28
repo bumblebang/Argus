@@ -263,6 +263,11 @@ def test_value_order_phase_failure_alerts(tmp_path, monkeypatch):
         (1, "value_error", {"market": "US", "day": "20261228", "retry": False})])
     out = ac._value_run_reasons()
     assert len(out) == 1 and "주문 단계" in out[0]
+    from src.ops_playbook import actions_for, format_push_body
+    acts = actions_for(out)
+    assert any("[value_trade]" in x for x in acts)
+    assert "[value_trade]" in format_push_body(out, acts)          # 푸시 본문까지 만들어진다
+    assert not any("[value_trade]" in x for x in actions_for(["다른 경보"]))
 
 
 def test_cleared_message_names_what_cleared():

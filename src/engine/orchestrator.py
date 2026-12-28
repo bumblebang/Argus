@@ -53,7 +53,8 @@ from src.engine.universe_refresher import (UniverseRefresher,
                                           start_universe_refresher_thread)
 from src.universe_roll import core_refresh, mover_scan
 from src.agents.features import wake_has_gap_scan
-from src.session_policy import make_tradable_fn, trading_sessions_from_raw
+from src.session_policy import (make_tradable_fn, market_value_due, trading_sessions_from_raw,
+                                value_sessions_from_raw)
 from src.market_hours import is_tradable, calendar_covers
 from src.live_slice import build_fast_slice, apply_fast_slice
 from src.datasources.dart import fetch_recent_disclosures, fetch_earnings_actuals

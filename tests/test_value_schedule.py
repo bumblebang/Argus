@@ -1,10 +1,14 @@
 """밸류 하루 1회 실행 — 실패 재시도·포기 알림·미장 자정 경계."""
+import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from src.agents.schemas import DecisionOutput, ValidationOutput
 from src.engine import value_schedule as vs
+
+from tests.test_value_trade import _build_runner, _entry, _mock_llm_factory
 
 KST = ZoneInfo("Asia/Seoul")
 WIN = {"KR": "10:00", "US": "23:00"}
@@ -108,3 +112,69 @@ def test_failed_worker_can_be_woken_again_immediately():
     import inspect
     from src.engine import orchestrator
     assert "cooldown_sec=0" in inspect.getsource(orchestrator._build_value_worker)
+
+
+# ── 실패와 재시도 ───────────────────────────────────────────────────────
+_WL1 = {"900001": _entry(name="밸류1", conviction=0.7, fair_low_pct=30.0,
+                         metrics={"price": 1000.0})}
+
+
+def _events(store, kind):
+    return [json.loads(r["payload"]) for r in store.conn.execute(
+        "SELECT payload FROM events WHERE kind=? ORDER BY ts", (kind,)).fetchall()]
+
+
+def _flaky_llm(fail_on, times=1):
+    """fail_on 스키마 호출이 times 번 실패하는 LLM."""
+    left = {"n": times}
+
+    def factory(cands):
+        good = _mock_llm_factory(cands)
+
+        class LLM:
+            def __getattr__(self, k):
+                return getattr(good, k)
+
+            def structured(self, system, user, schema):
+                if schema is fail_on and left["n"] > 0:
+                    left["n"] -= 1
+                    raise RuntimeError("LLM 실패")
+                return good.structured(system, user, schema)
+        return LLM()
+    return factory
+
+
+@pytest.mark.parametrize("fail_on", [DecisionOutput, ValidationOutput])
+def test_llm_failure_is_retryable_and_leaves_no_trace(tmp_path, fail_on):
+    """판단까지의 실패는 다시 돌릴 수 있고, 연속 보류로 세지 않는다."""
+    runner, store = _build_runner(tmp_path, _WL1, llm_factory=_flaky_llm(fail_on))
+    assert runner.run()["markets"] == {}
+    err = _events(store, "value_error")
+    assert err[0]["retry"] is True and err[0]["day"] == "20260713"
+    assert not runner.cooldown_path.exists() and store.get_open_positions() == []
+    assert runner.run()["markets"]["KR"]["filled"] == 1          # 재시도 성공
+    assert _events(store, "value_market_done") == [{"market": "KR", "day": "20260713"}]
+    assert runner.run()["due"] == []                             # 이제 오늘은 끝
+
+
+def test_failure_after_orders_is_not_retried(tmp_path, monkeypatch):
+    """주문이 나간 뒤의 오류는 재시도하지 않는다 — 같은 종목을 또 사지 않게."""
+    runner, store = _build_runner(tmp_path, _WL1)
+
+    def boom(*a, **k):
+        raise RuntimeError("미러링 실패")
+    monkeypatch.setattr(runner, "_mirror_fills", boom)
+    runner.run()
+    qty = runner.broker.account.position("900001").qty
+    assert qty > 0 and _events(store, "value_error")[0]["retry"] is False
+    assert runner.run()["due"] == []
+    assert runner.broker.account.position("900001").qty == qty
+
+
+def test_us_run_after_kst_midnight_counts_for_us_date(tmp_path):
+    from src.agents.value_trade import market_done
+    at = lambda d, h, mi: datetime(2026, 7, d, h, mi, tzinfo=KST).timestamp()
+    p = tmp_path / "state.json"
+    p.write_text(json.dumps({"US": "20260713"}), encoding="utf-8")
+    assert market_done("US", at(13, 23, 50), p) and market_done("US", at(14, 0, 30), p)
+    assert not market_done("US", at(14, 23, 0), p)               # 다음 거래일 몫은 남아 있다
