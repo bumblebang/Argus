@@ -1,15 +1,19 @@
-"""1-B 뇌 그림자 A/B 채점 — 현 뇌(A) vs 도전자(B), 규칙 오버레이, 확신도 재계산.
+"""1-B 뇌 도전자 채점 — 같은 사이클·같은 입력에서 현 뇌(A) vs 도전자(B).
 
-decisions.jsonl 의 사이클 기록(manager.arm 이 있는 것)과 당시 입력 컨텍스트 아카이브로
+A 는 decisions.jsonl(본선), B 는 brain_ab_b.jsonl(그림자 호출). 같은 사이클에 둘 다 있고
+모델이 같은 것만 짝으로 쓴다 — 교대 방식이던 2026-12-20~28 기록은 짝이 없어 자동으로 빠진다.
 20일(지수 대비) 에피소드를 만든다. 측정 전용(매매 경로 무관).
 
-- arm 별: BUY−HOLD 스프레드(+종목 부트스트랩 CI), BUY 절대수익.
+- arm 별: BUY−HOLD 스프레드(+종목 부트스트랩 CI), BUY 절대수익. HOLD 비교군에서 밸류 보유
+  종목은 뺀다(뇌가 팔 수 없는 종목의 HOLD 는 판단이 아니다).
 - B BUY vs A BUY.
 - 오버레이(사후 규칙): R1 KR 위험회피 국면 BUY 제외 · R2 당일 뉴스/공시 BUY 제외 ·
-  R3 얕은 눌림(−5~−10%) BUY 만 · R4 도시에 유무.
+  R3 얕은 눌림(−5~−10%) BUY 만 · R4 강세 도시에 있는 BUY 만.
 - 확신도: 코드(v1) · LLM 자체 · v2(코드 − 셋업·안정화 항목, LLM 50% 혼합) IC.
+- SELL: 건수와 20일 뒤 결과를 참고로만 적는다(판정에 넣지 않는다).
 - 판정(미리 고정, 사용자 브리핑 대상): B BUY−HOLD > 0 & CI 하단 > 0 & 양쪽 n≥30 &
-  B BUY 초과 > A BUY 초과 & B BUY 절대수익 > 0.
+  B BUY 초과 > A BUY 초과 & B BUY 절대수익 > 0. 이 표본으로 통과하려면 필요한 차이를
+  함께 적는다 — 미통과가 "효과 없음"으로 읽히지 않게.
 """
 from __future__ import annotations
 
@@ -20,6 +24,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import signals as S
+from ..agents.brain_challenger import B_JOURNAL, CHALLENGERS
 
 WINDOW = 20
 MIN_N = 30
@@ -62,13 +67,32 @@ def _features(ctx: dict | None, sym: str, market: str) -> dict:
     if cand:
         f.update({"news": bool(cand.get("news")) or sym in discs or sym in ers,
                   "drawdown": cand.get("drawdown_pct"),
-                  "dossier": bool(cand.get("dossier"))})
+                  "dossier_stance": (cand.get("dossier") or {}).get("stance")})
     return f
 
 
-def load_obs(journal: Path, *, since_ts: float = 0.0,
-             ctx_loader: Callable[[str], dict | None] | None = None) -> list[dict]:
-    """A/B 사이클의 BUY/HOLD 제안 → 관측."""
+def _rows(path: Path):
+    if not path.is_file():
+        return
+    with path.open(encoding="utf-8") as f:
+        for line in f:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(r, dict):
+                yield r
+
+
+def _model(r: dict) -> str | None:
+    d = (r.get("manager") or {}).get("decision") or {}
+    return d.get("model_resolved") or d.get("model")
+
+
+def load_obs(journal: Path, b_journal: Path, *, cid: str = CHALLENGERS[-1],
+             ctx_loader: Callable[[str], dict | None] | None = None
+             ) -> tuple[list[dict], dict]:
+    """같은 사이클의 A·B 판단 짝 → (관측, 짝 통계)."""
     from .archive import load_context, parse_context
 
     def _ctx(ref):
@@ -77,36 +101,52 @@ def load_obs(journal: Path, *, since_ts: float = 0.0,
         except Exception:
             return None
     loader = ctx_loader or _ctx
-    out = []
-    if not journal.is_file():
-        return out
-    for line in journal.read_text(encoding="utf-8").splitlines():
-        try:
-            r = json.loads(line)
-        except ValueError:
+    stats = {"challenger": cid, "tried": 0, "failed": 0, "pairs": 0, "since": None}
+    b_rows: dict[str, dict] = {}
+    for r in _rows(b_journal):
+        if r.get("challenger") != cid or not r.get("ts"):
             continue
-        arm = (r.get("manager") or {}).get("arm")
-        ts = S._ts(r.get("ts"))
-        if arm not in ("A", "B") or ts is None or ts < since_ts:
+        stats["tried"] += 1
+        if r.get("error") or r.get("proposals") is None:
+            stats["failed"] += 1
             continue
-        props = [p for p in r.get("proposals") or [] if p.get("side") in ("BUY", "HOLD")]
-        if not props:
+        b_rows[r["ts"]] = r
+    out: list[dict] = []
+    if not b_rows:
+        return out, stats
+    for a in _rows(journal):
+        b = b_rows.pop(a.get("ts"), None)
+        if b is None:
             continue
-        ctx = loader(r["context_ref"]) if r.get("context_ref") else None
-        cc_all = r.get("conviction_code") or {}
-        for p in props:
-            sym = str(p.get("symbol") or "")
-            mkt = p.get("market") or S.symbol_market(sym)
-            cc = cc_all.get(sym) if p["side"] == "BUY" else None
-            out.append({"symbol": sym, "market": mkt, "ts": r.get("ts"),
-                        "label": f"{arm}:{p['side']}",
-                        "meta": {"arm": arm, "side": p["side"],
-                                 "horizon": p.get("horizon"),
-                                 "conv_code": (cc or {}).get("code"),
-                                 "conv_llm": (cc or {}).get("llm"),
-                                 "conv_v2": conviction_v2(cc),
-                                 **_features(ctx, sym, mkt)}})
-    return out
+        if a.get("context_sha256") not in (None, b.get("context_sha256")) or _model(a) != _model(b):
+            continue
+        stats["pairs"] += 1
+        stats["since"] = min(stats["since"] or a["ts"], a["ts"])
+        ctx = loader(a["context_ref"]) if a.get("context_ref") else None
+        value_held = set(b.get("value_held") or [])
+        for arm, r in (("A", a), ("B", b)):
+            cc_all = r.get("conviction_code") or {}
+            for p in r.get("proposals") or []:
+                side, sym = p.get("side"), str(p.get("symbol") or "")
+                if side not in ("BUY", "HOLD", "SELL") or (side != "BUY" and sym in value_held):
+                    continue
+                mkt = p.get("market") or S.symbol_market(sym)
+                cc = cc_all.get(sym) if side == "BUY" else None
+                out.append({"symbol": sym, "market": mkt, "ts": a["ts"],
+                            "label": f"{arm}:{side}",
+                            "meta": {"arm": arm, "side": side,
+                                     "horizon": p.get("horizon"),
+                                     "conv_code": (cc or {}).get("code"),
+                                     "conv_llm": (cc or {}).get("llm"),
+                                     "conv_v2": conviction_v2(cc),
+                                     **_features(ctx, sym, mkt)}})
+    return out, stats
+
+
+def need_pp(st: dict) -> float | None:
+    """지금 표본의 흩어짐이면 CI 하단이 0 을 넘는 데 필요한 BUY−HOLD 차이(CI 반폭)."""
+    ci = st.get("ci95")
+    return round((ci[1] - ci[0]) / 2, 2) if ci else None
 
 
 def _with_abs(rows: list[dict], series) -> list[dict]:
@@ -132,7 +172,7 @@ OVERLAYS: list[tuple[str, str, Callable[[dict], bool]]] = [
     ("R2", "당일 뉴스·공시 BUY 제외", lambda m: not m.get("news")),
     ("R3", "얕은 눌림(−5~−10%) BUY 만",
      lambda m: isinstance(m.get("drawdown"), (int, float)) and -10 <= m["drawdown"] <= -5),
-    ("R4", "bullish 도시에 있는 BUY 만", lambda m: bool(m.get("dossier"))),
+    ("R4", "강세 도시에 있는 BUY 만", lambda m: m.get("dossier_stance") == "bullish"),
 ]
 
 
@@ -148,6 +188,7 @@ def score(obs: list[dict], series: Callable[[str], list]) -> dict:
     out: dict = {"n_obs": len(obs), "n_episodes": len(rows), "skipped": skipped, "arms": {}}
     for arm in ("A", "B"):
         buy, hold = _sel(rows, arm, "BUY"), _sel(rows, arm, "HOLD")
+        sell = _sel(rows, arm, "SELL")
         st = S.spread_stats(buy, hold)
         ov = {}
         for oid, _lab, pred in OVERLAYS:
@@ -162,7 +203,10 @@ def score(obs: list[dict], series: Callable[[str], list]) -> dict:
         out["arms"][arm] = {"buy_n": len(buy), "hold_n": len(hold),
                             "buy_pp": _avg(r["excess_pp"] for r in buy),
                             "buy_abs_pct": _avg(r["abs_pct"] for r in buy),
-                            "spread": st, "overlays": ov, "conviction": conv}
+                            "spread": st, "need_pp": need_pp(st),
+                            "sell_n": len(sell),
+                            "sell_pp": _avg(r["excess_pp"] for r in sell),
+                            "overlays": ov, "conviction": conv}
     a, b = out["arms"]["A"], out["arms"]["B"]
     out["b_vs_a_buy"] = S.spread_stats(_sel(rows, "B", "BUY"), _sel(rows, "A", "BUY"))
     out["verdict"] = verdict(out)
@@ -184,7 +228,7 @@ def verdict(res: dict) -> dict:
     return {"checks": checks, "pass": all(checks.values())}
 
 
-def build(data_dir: Path | str, *, journal: Path | None = None, since_ts: float = 0.0,
+def build(data_dir: Path | str, *, journal: Path | None = None, b_journal: Path | None = None,
           series: Callable[[str], list] | None = None) -> dict:
     data_dir = Path(data_dir)
     if journal is None:
@@ -197,10 +241,11 @@ def build(data_dir: Path | str, *, journal: Path | None = None, since_ts: float 
             if sym not in cache:
                 cache[sym] = load_daily_series(data_dir, sym)
             return cache[sym]
-    obs = load_obs(journal, since_ts=since_ts)
+    obs, pairs = load_obs(journal, b_journal or journal.parent / B_JOURNAL)
     res = score(obs, series)
-    res["arms_obs"] = {arm: sum(1 for o in obs if o["meta"]["arm"] == arm and
-                                o["meta"]["side"] == "BUY") for arm in ("A", "B")}
+    res["pairs"] = pairs
+    res["arms_obs"] = {arm: {side: sum(1 for o in obs if o["label"] == f"{arm}:{side}")
+                             for side in ("BUY", "SELL")} for arm in ("A", "B")}
     return res
 
 
@@ -214,15 +259,22 @@ def _ci(st):
 
 
 def to_markdown(res: dict) -> str:
-    md = ["# 뇌 그림자 A/B (1-B) — 20일 지수 대비", "",
-          f"관측 {res.get('n_obs')} · 성숙 에피소드 {res.get('n_episodes')} · "
-          f"BUY 제안(미성숙 포함) A {res.get('arms_obs', {}).get('A')} / B {res.get('arms_obs', {}).get('B')}",
-          "", "| arm | BUY n | HOLD n | BUY 초과 | BUY 절대 | BUY−HOLD | 95% CI |",
-          "|---|---|---|---|---|---|---|"]
+    pr, ob = res.get("pairs") or {}, res.get("arms_obs") or {}
+    md = ["# 뇌 도전자 비교 (1-B) — 20일 지수 대비", "",
+          f"같은 입력 짝 {pr.get('pairs', 0)}사이클(도전자 {pr.get('challenger')}, 시작 "
+          f"{str(pr.get('since') or '—')[:10]}) · 도전자 호출 {pr.get('tried', 0)}회 중 실패 "
+          f"{pr.get('failed', 0)}회",
+          f"관측 {res.get('n_obs')} · 성숙 에피소드 {res.get('n_episodes')} · BUY 제안(미성숙 포함) "
+          f"A {(ob.get('A') or {}).get('BUY')} / B {(ob.get('B') or {}).get('BUY')}",
+          "", "| arm | BUY n | HOLD n | BUY 초과 | BUY 절대 | BUY−HOLD | 95% CI | 통과에 필요한 차이 |",
+          "|---|---|---|---|---|---|---|---|"]
     for arm, lab in (("A", "A 현 뇌"), ("B", "B 도전자")):
         a = res["arms"][arm]
         md.append(f"| {lab} | {a['buy_n']} | {a['hold_n']} | {_pp(a['buy_pp'])} | "
-                  f"{_pp(a['buy_abs_pct'])} | {_pp(a['spread'].get('spread_pp'))} | {_ci(a['spread'])} |")
+                  f"{_pp(a['buy_abs_pct'])} | {_pp(a['spread'].get('spread_pp'))} | {_ci(a['spread'])} | "
+                  f"{_pp(a['need_pp'])} |")
+    md += ["", "'통과에 필요한 차이'는 지금 표본으로 가려낼 수 있는 최소 차이다. 실제 차이가 이보다 "
+           "작으면 미통과여도 효과가 없다는 뜻은 아니다. HOLD 에는 밸류 보유 종목을 넣지 않는다."]
     bva = res.get("b_vs_a_buy") or {}
     md += ["", f"B BUY − A BUY: {_pp(bva.get('spread_pp'))} {_ci(bva)}", "",
            "## 오버레이 (BUY 를 규칙으로 걸렀다면)", "",
@@ -233,6 +285,11 @@ def to_markdown(res: dict) -> str:
             md.append(f"| {oid} {lab} | {arm} | {o['kept_n']} | {_pp(o['kept_pp'])} | {o['removed_n']} | "
                       f"{_pp(o['removed_pp'])} | {_pp(o['kept_vs_hold'].get('spread_pp'))} | "
                       f"{_ci(o['kept_vs_hold'])} |")
+    md += ["", "## SELL (참고 — 판정에 넣지 않음)", "",
+           "| arm | 제안 | 채점됨 | 20일 뒤 지수 대비 |", "|---|---|---|---|"]
+    for arm in ("A", "B"):
+        a = res["arms"][arm]
+        md.append(f"| {arm} | {(ob.get(arm) or {}).get('SELL')} | {a['sell_n']} | {_pp(a['sell_pp'])} |")
     md += ["", "## 확신도 IC (BUY, 20일 초과와 순위상관)", "", "| arm | 코드 v1 | LLM | v2 |", "|---|---|---|---|"]
     for arm in ("A", "B"):
         c = res["arms"][arm]["conviction"]
@@ -253,14 +310,16 @@ def weekly_lines(res: dict) -> list[str]:
     a, b = res["arms"]["A"], res["arms"]["B"]
     v = res.get("verdict") or {}
     head = "뇌 모의 대결(사자고 한 종목이 관망 종목보다 얼마나 나았나)"
+    pr = res.get("pairs") or {}
+    fail = f" · 도전자 응답 실패 {pr['failed']}/{pr['tried']}회" if pr.get("failed") else ""
     if not a["buy_n"] and not b["buy_n"]:
-        return [f"{head}: 아직 채점할 결과 없음"]
+        return [f"{head}: 아직 채점할 결과 없음{fail}"]
 
     def _arm(x: dict) -> str:
         s = x["spread"].get("spread_pp")
         return f"{'비교 불가' if s is None else f'{s:+.1f}%p'}({x['buy_n']}건)"
     return [f"{head}: 현재 뇌 {_arm(a)} · 도전자 {_arm(b)} · "
-            f"{'결론: 도전자 통과' if v.get('pass') else '아직 측정 중'}"]
+            f"{'결론: 도전자 통과' if v.get('pass') else '아직 측정 중'}{fail}"]
 
 
 def save(res: dict, data_dir: Path | str) -> None:

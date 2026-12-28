@@ -101,6 +101,7 @@ class CycleRunner:
         # 밸류 시간 손절 임계일(0=비활성). 매 사이클 config 재파싱을 피해 기동 시 1회만 읽는다.
         self.value_time_stop_days = int(value_trade_cfg(cfg)["time_stop_days"])
         self.items = self._items_from(cfg.universe or {})
+        self._shadow = None            # 1-B 도전자 호출기(처음 쓸 때 만든다)
         self._regime_now: dict = {}    # 이번 사이클 시장별 국면(진입 시 meta 에 기록 → regime_flip)
 
     @staticmethod
@@ -706,10 +707,8 @@ class CycleRunner:
         if conv_sz and self.store:
             from ..calibration import sizing_enabled
             conv_sz = sizing_enabled(self.store, configured=True)
-        from .brain_challenger import make_decision_agent
-        arm, cid = self._ab_arm(agents_cfg)
         res = run_cycle(context_json=context,
-                        decision_agent=make_decision_agent(llm, arm, cid),
+                        decision_agent=DecisionAgent(llm),
                         validation_agent=ValidationAgent(val_llm, min_conviction=self.brain_min_conv),
                         broker=self.broker, risk=self.risk, price_lookup=price_lookup,
                         journal_path=self.journal_path,
@@ -745,34 +744,43 @@ class CycleRunner:
             book_soft_pending(self.store, res, price_lookup, sleeve="brain",
                               cfg=self.cfg.raw)
         self.sync_store_positions(res)
+        self._shadow_challenger(agents_cfg, llm, res, context, candidates=candidates,
+                                portfolio=portfolio, prices=price_lookup, features=feat_map)
         return res
 
-    def _ab_arm(self, agents_cfg: dict) -> tuple[str | None, str | None]:
-        """1-B 그림자 A/B 배정 → (arm, challenger_id). 꺼져 있으면 (None, None).
-
-        뇌 신규 매수 동결(new_buys=shadow) **이고** challenger 가 지정됐을 때만 켠다 —
-        동결을 풀면 자동으로 A(현 뇌)만 써서 검증 안 된 프롬프트가 실매수를 내지 않는다.
-        사이클마다 교대. 재시작 시 직전 cycle 이벤트의 arm 을 이어받는다.
-        """
+    def _challenger_id(self, agents_cfg: dict) -> str | None:
+        """1-B 도전자 id. 뇌 신규 매수 동결(new_buys=shadow) 중에만 — 동결을 풀면 꺼진다."""
         from .brain_model_policy import brain_decision_cfg
-        from .brain_challenger import next_arm
         bcfg = brain_decision_cfg(agents_cfg)
-        cid = bcfg.get("challenger")
-        if bcfg.get("new_buys") != "shadow" or not cid:
-            return None, None
-        last = getattr(self, "_last_arm", None)
-        if last is None and self.store:
-            try:
-                import json as _json
-                rows = self.store.recent_events("cycle", 0.0, limit=1)
-                if rows:
-                    pl = _json.loads(rows[0]["payload"] or "{}")
-                    last = ((pl.get("manager") or {}).get("arm"))
-            except Exception:
-                last = None
-        arm = next_arm(last)
-        self._last_arm = arm
-        return arm, cid
+        return bcfg["challenger"] if bcfg["new_buys"] == "shadow" else None
+
+    def _shadow_challenger(self, agents_cfg: dict, llm, res, context: str, *,
+                           candidates: list[dict], portfolio: dict, prices: dict,
+                           features: dict) -> bool:
+        """본선 사이클이 끝난 뒤 같은 입력을 도전자에게 넘긴다(별도 스레드·별도 파일).
+
+        본선이 폴백 모델이나 브릿지로 답했으면 넘기지 않는다 — 모델이 달라 비교가 안 된다.
+        무엇이 실패해도 본선 결과에는 영향이 없다.
+        """
+        try:
+            cid = self._challenger_id(agents_cfg)
+            dec = (res.manager or {}).get("decision") or {}
+            if not cid or dec.get("used_fallback") or dec.get("source") == "bridge":
+                return False
+            from .brain_challenger import B_JOURNAL, ShadowJob, ShadowRunner, shadow_client
+            if self._shadow is None:
+                self._shadow = ShadowRunner(Path(self.journal_path).parent / B_JOURNAL)
+            held = portfolio.get("positions") or []
+            return self._shadow.submit(ShadowJob(
+                cid=cid, llm=shadow_client(llm), ts=res.cycle_ts_iso, context=context,
+                prices=dict(prices), features=dict(features),
+                briefs={c["symbol"]: c["dossier"] for c in candidates if c.get("dossier")},
+                markets={x["symbol"]: x["market"] for x in [*held, *candidates]
+                         if x.get("market")},
+                value_held=[x["symbol"] for x in held if x.get("owner") == "value"]))
+        except Exception as e:
+            log.warning("도전자 호출 준비 실패(본선 무관): %s", e)
+            return False
 
     @staticmethod
     def _new_buys_mode(agents_cfg: dict) -> str:

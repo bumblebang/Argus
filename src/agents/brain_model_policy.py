@@ -35,7 +35,7 @@ def brain_decision_cfg(agents_cfg: dict | None) -> dict:
 
 
 def _challenger(v) -> str | None:
-    """1-B 도전자 프롬프트 id(b1) — 미지원·빈 값은 None(A/B 꺼짐)."""
+    """1-B 도전자 프롬프트 id(b2) — 미지원·빈 값은 None(비교 꺼짐)."""
     from .brain_challenger import challenger_id
     return challenger_id(v)
 

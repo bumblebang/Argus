@@ -182,12 +182,16 @@ def _build_brain(cfg, gateway, store, args, broker, risk, universe_fn=None,
                  llm_meta["decision_opus"], llm_meta["decision_sonnet"],
                  llm_meta["validation"])
         _nb = llm_meta.get("new_buys", "live")
-        _raw_nb = ((cfg.raw.get("agents") or {}).get("brain_decision") or {}).get("new_buys")
+        _raw_bd = (cfg.raw.get("agents") or {}).get("brain_decision") or {}
+        _raw_nb = _raw_bd.get("new_buys")
         if _nb == "shadow":
             log.warning("뇌 신규매수=그림자(동결) — BUY 는 집행하지 않고 shadow_positions 에만 기록")
             if llm_meta.get("challenger"):
-                log.warning("뇌 그림자 A/B 켜짐 — 사이클 교대 A(현 뇌)/B(도전자 %s)",
+                log.warning("뇌 도전자 비교 켜짐 — 사이클마다 같은 입력으로 %s 를 한 번 더 부름(기록만)",
                             llm_meta["challenger"])
+            elif _raw_bd.get("challenger"):
+                log.warning("agents.brain_decision.challenger=%r 미지원·종료 → 도전자 비교 꺼짐",
+                            _raw_bd["challenger"])
         elif _raw_nb not in (None, "", "live"):
             log.warning("agents.brain_decision.new_buys=%r 미지원 → live(집행)로 동작", _raw_nb)
     runner = CycleRunner(cfg, llm_factory=llm_factory, fetch_candles=fetch, store=store,
