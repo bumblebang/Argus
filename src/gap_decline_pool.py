@@ -20,6 +20,7 @@ from .datasources.stock_info import load_info_cache
 from .logging_setup import get_logger
 from .market_hours import trading_date
 from .security_filter import filter_candidates
+from .symbols import market_of_code
 
 _GAP_SOURCE = "gap_rebound"
 _META_KEY = "_meta"
@@ -96,11 +97,16 @@ def items_for_gap_scan(wake_reason: str, *,
                        universe_items: list[dict],
                        held: Iterable[str] | None = None,
                        gap_data: dict | None = None,
+                       market_fn: Callable[[str], str | None] | None = None,
                        now_fn=time.time) -> list[dict]:
     """갭반등 각성용 후보 — 오늘 gap_decline_pool + 보유(풀 밖이어도 stub).
 
     스윙·day_pool 은 제외. pool_date 가 오늘이 아니면 갭 풀 0 + 보유만.
     NXT split 은 호출측 filter_items_for_gap_scan 과 짝을 이룬다(여기선 미적용).
+
+    국장 스캔이라 보유도 국장 종목만 넣는다. 시장은 market_fn(원장·유니버스)이 정하고,
+    모르면 코드 형태로 본다 — 미장 보유분에 KR 을 붙이면 전일 미국 종가가 '오늘 봉'으로 겹쳐
+    갭 수치가 틀린다.
     """
     data = gap_data if gap_data is not None else load_gap_decline_pool()
     market = "KR"
@@ -130,8 +136,12 @@ def items_for_gap_scan(wake_reason: str, *,
         s = str(sym).strip()
         if not s or s in seen:
             continue
-        seen.add(s)
         base = by_sym.get(s)
+        held_mkt = ((market_fn(s) if market_fn else None)
+                    or (base or {}).get("market") or market_of_code(s))
+        if str(held_mkt).upper() != market:
+            continue
+        seen.add(s)
         if base is not None:
             row = dict(base)
             row.setdefault("market", market)

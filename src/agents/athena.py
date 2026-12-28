@@ -23,6 +23,7 @@ import pandas as pd
 from ..baserate import analyze
 from ..focus import build_focus, attach_krx_fields
 from ..logging_setup import get_logger
+from ..symbols import is_kr_code
 from .features import technical_summary
 from .athena_inputs import AthenaInputs, fill_missing, input_flags
 from .schemas import DossierLevelOutput, DossierOutput
@@ -327,7 +328,7 @@ def _disclosure_queued(store, market: str, since_hours: float = 24.0) -> list[st
                 if pm != mkt:
                     continue
             else:
-                looks_kr = str(sym).isdigit() and len(str(sym)) == 6
+                looks_kr = is_kr_code(sym)
                 if mkt == "KR" and not looks_kr:
                     continue
                 if mkt == "US" and looks_kr:
@@ -362,7 +363,7 @@ def _earnings_result_queued(store, market: str, since_hours: float = 36.0
                 if pm != mkt:
                     continue
             else:
-                looks_kr = str(sym).isdigit() and len(str(sym)) == 6
+                looks_kr = is_kr_code(sym)
                 if mkt == "KR" and not looks_kr:
                     continue
                 if mkt == "US" and looks_kr:

@@ -31,6 +31,7 @@ from src.universe_roll import sort_core_by_turnover
 from src.agents.llm import ClaudeCLIClient, MockLLM, claude_lean_for, cli_json_output_for
 from src.agents.schemas import DossierLevelOutput, DossierOutput
 from src.datasources.history import fetch_history
+from src.symbols import market_of_code
 
 log = get_logger("athena.cli")
 
@@ -91,7 +92,7 @@ def main() -> int:
 
     if args.symbol:
         market = args.market if args.market != "auto" else (
-            "KR" if str(args.symbol).isdigit() and len(str(args.symbol)) == 6 else "US")
+            market_of_code(args.symbol))
         stop_at = None
     elif args.market == "auto":
         market, stop_at = _window_of(acfg, now)

@@ -33,6 +33,7 @@ from src.datasources import (SourceContext, TossInfoSource, BreadthSource,
 from src.datasources.fear_greed import summary_line as fear_summary
 from src.screener import load_candidates
 from src.engine.gateway import TossGateway
+from src.symbols import is_kr_code
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
@@ -58,7 +59,7 @@ def _priority_us_symbols(cfg) -> list[str]:
                 if not sym:
                     continue
                 mkt = str(r["market"] or "").upper()
-                if mkt == "US" or not (sym.isdigit() and len(sym) == 6):
+                if mkt == "US" or not is_kr_code(sym):
                     out.append(sym)
     except Exception as e:
         log = get_logger("build_state")

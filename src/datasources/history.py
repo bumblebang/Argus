@@ -20,6 +20,7 @@ import requests
 from ..config import ROOT
 from ..logging_setup import get_logger
 from ..market_hours import trading_date
+from ..symbols import is_kr_code
 
 log = get_logger("src.history")
 
@@ -48,13 +49,13 @@ def _kr_yahoo_suffix(symbol: str, info_cache: dict | None) -> str:
 
 def to_yahoo(symbol: str, market: str = "KR", *,
              info_cache: dict | None = None) -> str:
-    """KR 6자리 코드 → Yahoo 티커. US/이미 티커면 그대로.
+    """KR 종목코드(0126Z0 같은 신형 포함) → Yahoo 티커. US/이미 티커면 그대로.
 
     KR 은 data/stock_info_cache.json 의 market(KOSPI/KOSDAQ)으로 .KS/.KQ 를 확정한다.
     캐시에 없으면 .KS — fetch_history 가 빈 결과일 때만 .KQ 폴백(레거시·미캐시 종목).
     """
     s = str(symbol).strip()
-    if market == "US" or not s.isdigit():
+    if market == "US" or not (s.isdigit() or is_kr_code(s)):
         return s
     return f"{s}{_kr_yahoo_suffix(s, info_cache)}"
 

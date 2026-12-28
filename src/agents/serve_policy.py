@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from typing import Any, Callable, Iterable
 
+from ..symbols import is_kr_code, market_of_code
+
 # 정기 각성 — scan tier(느린 슬롯 전량 vs shortlist 분기).
 SCAN_REASONS = frozenset({
     "periodic", "extra", "athena_done", "gap_rebound_scan", "nxt_gap_scan", "",
@@ -184,9 +186,7 @@ def _market_hint_from_wake(wake: dict | None, symbol: str) -> str:
         m = t.get("market")
         if m:
             return str(m).upper()
-    if symbol.isdigit() and len(symbol) == 6:
-        return "KR"
-    return "US"
+    return market_of_code(symbol)
 
 
 def filter_symbols_by_market(symbols: Iterable[str] | None,
@@ -197,7 +197,7 @@ def filter_symbols_by_market(symbols: Iterable[str] | None,
 
     markets=None 이면 그대로. 국장 사이클에 닫힌 미장 보유분이 stub 으로
     재주입돼 뇌 판단 슬롯·토큰을 먹던 문제(2026-09-18 11:00) 방지.
-    시장 판정: market_fn(원장·유니버스 권위) → wake 힌트/6자리 규칙.
+    시장 판정: market_fn(원장·유니버스 권위) → wake 힌트/코드 형태.
     """
     syms = [s for s in (symbols or []) if s]
     if markets is None:
@@ -258,7 +258,7 @@ def select_scan_candidates(
             chosen.append(row)
             chosen_syms.add(s)
         else:
-            mkt = "KR" if s.isdigit() and len(s) == 6 else "US"
+            mkt = market_of_code(s)
             chosen.append({
                 "symbol": s, "name": s, "market": mkt,
                 "serve_must": True, "serve_stub": True, "force_include": True,
@@ -485,7 +485,7 @@ def patch_candidate_news(candidates: list[dict], news_by_sym: dict[str, list]) -
 
 def fetch_ondemand_flows(symbols: list[str], *, dry: bool = False) -> dict[str, dict]:
     """KR 종목만 FlowsSource. 실패·빈 심볼은 생략. 파일 기록 없음."""
-    kr = [s for s in symbols if s and str(s).isdigit() and len(str(s)) == 6]
+    kr = [s for s in symbols if is_kr_code(s)]
     if not kr:
         return {}
     from ..datasources.flows import FlowsSource
@@ -522,7 +522,7 @@ def fetch_ondemand_news(
         if not s:
             continue
         sym = str(s)
-        if sym.isdigit() and len(sym) == 6:
+        if is_kr_code(sym):
             rows = fetch_kr_stock_news(sym, per=per)
             if rows:
                 out[sym] = [{"source": r.get("source"), "title": r.get("title"),

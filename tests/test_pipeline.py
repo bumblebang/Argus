@@ -445,7 +445,8 @@ def test_gap_rebound_wake_no_keyerror_without_item_market(tmp_path, monkeypatch)
     store = Store(tmp_path / "t.db")
     seen = []
 
-    def fake_items(wake_reason, *, universe_items, held=None, gap_data=None, now_fn=None):
+    def fake_items(wake_reason, *, universe_items, held=None, gap_data=None,
+                   market_fn=None, now_fn=None):
         # 실제 data/gap_decline_pool.yaml 형태 — 상위 KR 버킷만, row.market 없음
         return [
             {"symbol": "085620", "name": "미래에셋생명", "pool": "gap_decline",
@@ -462,12 +463,30 @@ def test_gap_rebound_wake_no_keyerror_without_item_market(tmp_path, monkeypatch)
     assert seen == [[]]
 
 
+def test_gap_scan_gets_market_authority_from_runner(tmp_path, monkeypatch):
+    """갭 스캔은 보유 종목의 시장을 러너(유니버스·원장)에게 묻는다 — 미장 보유에 KR 라벨 금지."""
+    got = {}
+
+    def fake_items(wake_reason, *, market_fn=None, **kw):
+        got["AAPL"], got["005930"] = market_fn("AAPL"), market_fn("005930")
+        return []
+
+    monkeypatch.setattr("src.gap_decline_pool.items_for_gap_scan", fake_items)
+    uni = lambda: {"KR": [{"symbol": "005930", "market": "KR"}],
+                   "US": [{"symbol": "AAPL", "market": "US"}]}
+    r = _runner_open_filter(tmp_path, Store(tmp_path / "t.db"), _capture_symbols_factory([]),
+                            universe_fn=uni, open_markets_fn=lambda: ["KR"])
+    r.run(wake={"reason": "gap_rebound_scan"})
+    assert got == {"AAPL": "US", "005930": "KR"}
+
+
 def test_gap_rebound_wake_keeps_stamped_market_rows(tmp_path, monkeypatch):
     """items_for_gap_scan 이 market 을 채운 뒤에는 열린 KR 장에서 후보가 남는다."""
     store = Store(tmp_path / "t.db")
     seen = []
 
-    def fake_items(wake_reason, *, universe_items, held=None, gap_data=None, now_fn=None):
+    def fake_items(wake_reason, *, universe_items, held=None, gap_data=None,
+                   market_fn=None, now_fn=None):
         return [
             {"symbol": "085620", "name": "미래에셋생명", "market": "KR",
              "pool": "gap_decline", "source": "gap_rebound", "fluctuation": -10.0},

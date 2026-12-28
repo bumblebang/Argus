@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 from ..strategies import strategy_catalog
 from ..logging_setup import get_logger
+from ..symbols import is_kr_code, market_of_code
 
 log = get_logger("agents.context")
 
@@ -28,17 +29,14 @@ _TRIM_COOLDOWN_SEC = 6 * 3600
 
 
 def infer_market_from_symbol(symbol: str | None) -> str:
-    s = str(symbol or "").strip()
-    if s.isdigit() and len(s) == 6:
-        return "KR"
-    return "US"
+    return market_of_code(symbol)
 
 
 def classify_news_item(item: dict) -> str:
     """KR | US | macro_kr | macro_us — headlines 랭킹·시장 필터용."""
     sym = str(item.get("symbol") or "").strip()
     src = str(item.get("source") or "")
-    if sym.isdigit() and len(sym) == 6:
+    if is_kr_code(sym):
         return "KR"
     if sym and not sym.isdigit():
         return "US"

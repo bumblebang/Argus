@@ -464,7 +464,7 @@ class CycleRunner:
         if wake_has_gap_scan(wake_reason):
             from ..gap_decline_pool import items_for_gap_scan
             items = items_for_gap_scan(wake_reason, universe_items=full_universe,
-                                       held=held)
+                                       held=held, market_fn=self.market_of)
         else:
             items = [i for i in items
                      if str(i.get("pool") or "") != "gap_decline"]
