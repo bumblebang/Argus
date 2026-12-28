@@ -381,10 +381,17 @@ def _decision_model(payload: dict) -> str | None:
     return m.get("model_resolved") or m.get("model")
 
 
+def _is_challenger(payload: dict) -> bool:
+    """도전자(B) 프롬프트의 판단인가 — 본선 뇌의 신호로 세지 않는다(brain_ab 이 따로 채점)."""
+    return (payload.get("manager") or {}).get("arm") == "B"
+
+
 def obs_brain_selection(ctx: dict) -> list[dict]:
     out = []
     for r in _decisions(ctx, "action IN ('BUY','HOLD')"):
         p = _json(r["payload"])
+        if _is_challenger(p):
+            continue
         out.append({"symbol": r["symbol"], "ts": float(r["ts"]),
                     "label": "buy" if r["action"] == "BUY" else "hold",
                     "meta": {"model": _decision_model(p)}})
@@ -395,6 +402,8 @@ def obs_validator(ctx: dict) -> list[dict]:
     out = []
     for r in _decisions(ctx, "action='BUY' AND verdict IN ('approved','vetoed')"):
         p = _json(r["payload"])
+        if _is_challenger(p):
+            continue
         out.append({"symbol": r["symbol"], "ts": float(r["ts"]), "label": r["verdict"],
                     "meta": {"model": _decision_model(p)}})
     return out

@@ -374,3 +374,47 @@ def test_shadow_stats_counts_episodes_and_excludes_outliers(tmp_path):
     assert [o["symbol"] for o in st["sample"]["outliers_excluded"]] == ["C"]
     assert st["overall"]["n_scored"] == 2
     assert st["overall"]["avg_ret_pct"] == -3.0
+
+
+def _open_shadow(store, sleeve, ts, sym="IAG"):
+    store.insert_shadow_position(
+        cycle_ts=ts, sleeve=sleeve, symbol=sym, market="US", block_status="vetoed",
+        block_bucket="검증:거부", entry_price=100, entry_ts=ts, state="open")
+
+
+def _states(store):
+    return {r["sleeve"]: r["state"] for r in
+            store.conn.execute("SELECT sleeve, state FROM shadow_positions").fetchall()}
+
+
+def test_value_fill_keeps_brain_shadow(tmp_path):
+    """밸류가 산 종목이라도 뇌가 막힌 표본은 남는다 — 체결 시점과 채점 시점 모두."""
+    from src.shadow_ledger import cancel_shadow_on_fill
+    store = Store(tmp_path / "t.db")
+    ts = time.time() - 86400
+    _open_shadow(store, "brain", ts)
+    _open_shadow(store, "value", ts)
+    store.open_position("IAG", "US", 1, 100, strategy="value", meta={"source": "value"})
+    assert cancel_shadow_on_fill(store, "IAG", sleeve="value") == 1
+    assert _states(store) == {"brain": "open", "value": "cancelled"}
+    assert score_open_shadows(store, now=ts + 2 * 86400, data_dir=tmp_path)["cancelled"] == 0
+    assert _states(store)["brain"] == "open"
+
+
+def test_brain_fill_cancels_brain_shadow_only(tmp_path):
+    store = Store(tmp_path / "t.db")
+    ts = time.time() - 86400
+    _open_shadow(store, "brain", ts)
+    _open_shadow(store, "value", ts)
+    store.open_position("IAG", "US", 1, 100, strategy="rsi_reversion", meta={"horizon": "swing"})
+    score_open_shadows(store, now=ts + 2 * 86400, data_dir=tmp_path)
+    assert _states(store) == {"brain": "cancelled", "value": "open"}
+
+
+def test_shadow_sleeve_of():
+    from src.shadow_ledger import shadow_sleeve_of
+    assert shadow_sleeve_of("value", None) == "value"
+    assert shadow_sleeve_of("fill_mirror", {"source": "value"}) == "value"
+    assert shadow_sleeve_of("macd_cross", '{"horizon": "swing"}') == "brain"
+    assert shadow_sleeve_of("brain", {"horizon": "close_scan"}) == "brain"
+    assert shadow_sleeve_of(None, {"source": "reconcile"}) is None      # 주체 불명 → 전부 취소

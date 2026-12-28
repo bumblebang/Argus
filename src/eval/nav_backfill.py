@@ -164,6 +164,72 @@ def reconstruct(book: str, dates: list[str], effs: list[dict], *, cash_now: floa
     return rows
 
 
+def last_due(book: str, now_ts: float, holidays: dict | None = None) -> str | None:
+    """기록 시각(KR 20:10·US 17:00 ET)이 지난 가장 최근 거래일.
+
+    같은 시각으로 하루씩 되돌리면 마감 전에 돌렸을 때 어느 날도 걸리지 않아, 오늘까지
+    복원 대상이 되고 그날 정식 기록이 막힌다. 지난 날은 하루가 끝난 시각으로 본다.
+    """
+    tz = TZ[book]
+    today = datetime.fromtimestamp(now_ts, tz).date()
+    for back in range(0, 15):
+        d = today - timedelta(days=back)
+        ts = now_ts if back == 0 else datetime(d.year, d.month, d.day, 23, 59, tzinfo=tz).timestamp()
+        got = N.record_due(book, ts, holidays)
+        if got:
+            return got
+    return None
+
+
+def live_window_open(book: str, d: str, now_ts: float) -> bool:
+    """그날 정식(live) 기록이 아직 가능한가 — 현지 날짜가 바뀌기 전."""
+    return datetime.fromtimestamp(now_ts, TZ[book]).date().isoformat() <= d
+
+
+_FLOW_COLS = ("ext_flow", "dividend", "interest", "fee")
+
+
+def repair_rows(rows: Iterable[dict], txs: list[dict], book: str, *, tx_from: float,
+                tx_until: float, bench_symbol: str | None = None,
+                bench: dict | None = None) -> list[dict]:
+    """정식 행의 흐름을 '바로 앞 행 이후'로 다시 맞춘다. 바뀐 행만 돌려준다.
+
+    정식 기록기는 그때의 마지막 행 이후 흐름을 담는다. 빠진 날을 백필이 채우면 그 흐름이
+    두 행에 겹쳐 두 번 빠진다. 조회 실패(NULL)로 남은 흐름과 비어 있는 지수도 같이 채운다.
+    평가액·현금은 건드리지 않고, 고치기 전 흐름은 note(flow_fixed)에 남긴다.
+    거래내역이 구간 전체를 덮지 않으면(tx_from~tx_until 밖) 흐름은 그대로 둔다.
+    """
+    out = []
+    prev = None
+    for r in sorted((x for x in rows if x.get("book") == book), key=lambda x: x["date"]):
+        live = r.get("source") == "live"
+        if prev is not None and (live or prev.get("source") == "live"):
+            new, notes, changed = dict(r), [n for n in str(r.get("note") or "").split(";") if n], False
+            since, until = float(prev["created_at"]), float(r["created_at"])
+            if tx_from <= since < until <= tx_until:
+                fl = N.classify_flows(txs, book, since, until)
+                if any(r.get(c) is None or abs(float(r[c]) - fl[c]) > 0.005 for c in _FLOW_COLS):
+                    changed = True
+                    new.update({c: round(fl[c], 6) for c in _FLOW_COLS})
+                    notes = [n for n in notes if n != "flow_unknown"
+                             and not n.startswith("securities_transfer")]
+                    if fl["n_transfer"]:
+                        notes.append(f"securities_transfer×{fl['n_transfer']}")
+                    if live and not any(n.startswith("flow_fixed") for n in notes):
+                        was = r.get("ext_flow")
+                        notes.append(f"flow_fixed(전 {'없음' if was is None else was})")
+            if live and bench_symbol and not (r.get("bench") or {}).get(bench_symbol):
+                close = (bench or {}).get(r["date"])          # 그날 종가만 — 이월하지 않는다
+                if close:
+                    changed = True
+                    new["bench"] = {**(r.get("bench") or {}), bench_symbol: close}
+            if changed:
+                new["note"] = ";".join(notes) or None
+                out.append(new)
+        prev = r
+    return out
+
+
 def anchor_errors(anchors: list[tuple[float, float]], effs: list[dict], *, cash_now: float,
                   qty_now: dict, now_ts: float) -> dict:
     """기준점(실제 현금) 대비 복원 현금 오차 — {n, mae, max_abs, worst:[(ts, actual, est)]}."""

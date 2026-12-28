@@ -927,7 +927,7 @@ class CycleRunner:
                 thesis=thesis, target_price=target, stop_price=stop, meta=meta)
             self.store.disarm_symbol(sym)
             from ..shadow_ledger import cancel_shadow_on_fill
-            cancel_shadow_on_fill(self.store, sym)
+            cancel_shadow_on_fill(self.store, sym, sleeve="brain")
         for sym, row in open_rows.items():
             p = acct.positions.get(sym)
             if p is None or not p.is_open:

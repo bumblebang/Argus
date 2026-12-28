@@ -152,7 +152,7 @@ def adopt_live_position(store, symbol: str, market: str, qty: float, avg: float,
     """
     from .agents.wiring import entry_stop_target
     from .engine.entry_basis import BASIS_ORPHAN
-    from .shadow_ledger import cancel_shadow_on_fill
+    from .shadow_ledger import cancel_shadow_on_fill, shadow_sleeve_of
 
     hit = _pending_entry_plan(store, symbol)
     if hit is not None:
@@ -164,7 +164,7 @@ def adopt_live_position(store, symbol: str, market: str, qty: float, avg: float,
                             strategy=strat, thesis=plan_thesis or thesis,
                             target_price=target, stop_price=stop, meta=meta)
         store.disarm_symbol(symbol)
-        cancel_shadow_on_fill(store, symbol)
+        cancel_shadow_on_fill(store, symbol, sleeve=shadow_sleeve_of(strat, meta))
         try:
             store.log_event("deferred_entry_opened", symbol, {
                 "order_id": _row_get(wrow, "order_id"), "qty": float(qty),
@@ -195,7 +195,7 @@ def adopt_live_position(store, symbol: str, market: str, qty: float, avg: float,
         store.promote_armed(aid, float(qty), float(avg),
                             target_price=target, stop_price=stop)
         store.disarm_symbol(symbol, exclude_id=aid)
-        cancel_shadow_on_fill(store, symbol)
+        cancel_shadow_on_fill(store, symbol, sleeve=shadow_sleeve_of(armed["strategy"], meta))
         log.info("채택 %s → armed 계획 승격 stop=%s target=%s source=%s",
                  symbol, stop, target, source)
         return "promoted"

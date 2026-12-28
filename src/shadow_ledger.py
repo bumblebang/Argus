@@ -230,11 +230,31 @@ def book_soft_pending(store, cycle_result, price_lookup: dict[str, float],
     return n
 
 
-def cancel_shadow_on_fill(store, symbol: str, *, after_ts: float | None = None) -> int:
-    """실체결 시 동일 종목 pending/open 그림자 취소."""
+def shadow_sleeve_of(strategy, meta) -> str | None:
+    """포지션 → 그림자 슬리브('brain'|'value'). 누가 샀는지 모르면 None."""
+    from .eval.sleeves import sleeve_of      # eval ↔ shadow_ledger 순환 회피
+    if meta is not None and not isinstance(meta, (dict, str)):
+        meta = None
+    sl = sleeve_of(strategy, meta)
+    return None if sl == "other" else ("value" if sl == "value" else "brain")
+
+
+def cancel_shadow_on_fill(store, symbol: str, *, after_ts: float | None = None,
+                          sleeve: str | None = None) -> int:
+    """실체결 시 그 종목을 산 트랙의 pending/open 그림자 취소.
+
+    그림자는 '이 판단자가 막지 않았다면'의 기록이다. 밸류가 샀다고 뇌의 거부 표본이
+    사라지지 않는다. 산 주체를 모르면(sleeve=None) 전부 취소한다.
+    """
     if store is None or not symbol:
         return 0
-    return store.cancel_shadow_positions(symbol, after_ts=after_ts)
+    return store.cancel_shadow_positions(symbol, after_ts=after_ts, sleeve=sleeve)
+
+
+def _bought_by(store, symbol: str, since_ts: float, sleeve: str) -> bool:
+    """그 시각 이후 같은 트랙(또는 주체 불명)이 실제로 샀는가."""
+    return any(shadow_sleeve_of(r["strategy"], r["meta"]) in (None, sleeve)
+               for r in store.positions_since(symbol, since_ts))
 
 
 def book_blocked(store, cycle_result, price_lookup: dict[str, float],
@@ -497,13 +517,10 @@ def score_open_shadows(store, *, now: float | None = None,
         sym = row["symbol"]
         st = row["state"]
         market = row["market"] if "market" in row.keys() else "KR"
-        held = (store.had_position_since(sym, entry_ts)
-                if hasattr(store, "had_position_since")
-                else store.has_open_since(sym, entry_ts))
-        if held:
+        if _bought_by(store, sym, entry_ts, row["sleeve"]):
             # pending 뿐 아니라 hard-block(open) 그림자도 실체결이 있으면 취소.
             # 안 그러면 '막아서 손해' 채점이 실제 산 거래를 유령으로 남긴다.
-            store.cancel_shadow_positions(sym, after_ts=entry_ts)
+            store.cancel_shadow_positions(sym, after_ts=entry_ts, sleeve=row["sleeve"])
             stats["cancelled"] += 1
             continue
         if st == "pending":

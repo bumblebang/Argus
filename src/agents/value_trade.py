@@ -1071,6 +1071,7 @@ class ValueRunner:
             min_lot_conviction=float(mlc) if mlc is not None else None,
             market_fn=lambda s: market,
             store=self.store,
+            track="value",
             allow_add=True,
             tranche_weights={
                 c["symbol"]: float(c["_tranche"]["weight"])
@@ -1246,7 +1247,7 @@ class ValueRunner:
                     target_price=fpl, stop_price=stop, meta=promote_meta)
                 self.store.disarm_symbol(sym)
                 from ..shadow_ledger import cancel_shadow_on_fill
-                cancel_shadow_on_fill(self.store, sym)
+                cancel_shadow_on_fill(self.store, sym, sleeve="value")
                 self.store.log_event("value_entry", sym,
                                      {"entry": entry, "stop": stop, "target": fpl,
                                       "qty": pos.qty})
@@ -1259,7 +1260,7 @@ class ValueRunner:
                 target_price=fpl, stop_price=stop, meta=meta)
             self.store.disarm_symbol(sym)
             from ..shadow_ledger import cancel_shadow_on_fill
-            cancel_shadow_on_fill(self.store, sym)
+            cancel_shadow_on_fill(self.store, sym, sleeve="value")
             self.store.log_event("value_entry", sym,
                                  {"entry": entry, "stop": stop, "target": fpl,
                                   "qty": pos.qty})

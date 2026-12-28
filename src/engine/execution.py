@@ -280,8 +280,9 @@ class EntryExecutor:
             self.store.log_event("error", sym, {"where": "entry", "reason": why})
             return {"action": "buy", "executed": False, "reason": why}
 
-        from ..shadow_ledger import cancel_shadow_on_fill
-        cancel_shadow_on_fill(self.store, sym)
+        from ..shadow_ledger import cancel_shadow_on_fill, shadow_sleeve_of
+        cancel_shadow_on_fill(self.store, sym, sleeve=shadow_sleeve_of(
+            armed.get("strategy"), armed.get("meta")))
         acct = self.broker.position(sym)
         self.store.log_event("entry", sym, fill_event_payload(
             res, strategy=name, price=res.avg_price or exec_px, qty=acct.qty,
@@ -337,8 +338,9 @@ class EntryExecutor:
                 why = res.reject_reason or getattr(self.broker, "last_reject_reason", None) or "gate_rejected"
                 self.store.log_event("error", sym, {"where": "entry", "reason": why})
                 return {"action": "buy", "executed": False, "reason": why}
-            from ..shadow_ledger import cancel_shadow_on_fill
-            cancel_shadow_on_fill(self.store, sym)
+            from ..shadow_ledger import cancel_shadow_on_fill, shadow_sleeve_of
+            cancel_shadow_on_fill(self.store, sym, sleeve=shadow_sleeve_of(
+            armed.get("strategy"), armed.get("meta")))
             acct = self.broker.position(sym)
             self.store.log_event("entry", sym, fill_event_payload(
                 res, strategy=armed.get("strategy"), price=res.avg_price or price,

@@ -1094,7 +1094,8 @@ class Store:
             ).fetchall()
 
     def cancel_shadow_positions(self, symbol: str,
-                                  after_ts: float | None = None) -> int:
+                                after_ts: float | None = None,
+                                sleeve: str | None = None) -> int:
         now = time.time()
         sql = ("UPDATE shadow_positions SET state='cancelled',"
                " exit_reason='filled_actual', scored_at=? WHERE symbol=?"
@@ -1103,6 +1104,9 @@ class Store:
         if after_ts is not None:
             sql += " AND entry_ts >= ?"
             params.append(after_ts)
+        if sleeve is not None:
+            sql += " AND sleeve = ?"
+            params.append(sleeve)
         with self._lock:
             cur = self.conn.execute(sql, params)
             self.conn.commit()
@@ -1115,26 +1119,16 @@ class Store:
                 (symbol,)).fetchone()
             return row is not None
 
-    def has_open_since(self, symbol: str, since_ts: float) -> bool:
-        with self._lock:
-            row = self.conn.execute(
-                "SELECT 1 FROM positions WHERE symbol=? AND state='open'"
-                " AND opened_at >= ? LIMIT 1",
-                (symbol, since_ts)).fetchone()
-            return row is not None
+    def positions_since(self, symbol: str, since_ts: float) -> list[sqlite3.Row]:
+        """since 이후 실제 진입한 포지션의 strategy·meta.
 
-    def had_position_since(self, symbol: str, since_ts: float) -> bool:
-        """since 이후 실제 진입(open 또는 이미 청산)이 있었는지.
-
-        has_open_since 는 지금 들고 있는 것만 본다. 그림자 채점 시점에 이미
-        청산됐으면 '막아서 손해'로 남고, 실제로는 그 종목을 샀었다.
+        이미 청산된 것도 센다 — 지금 들고 있는 것만 보면, 샀다가 판 종목의 그림자가
+        '막아서 손해'로 남는다.
         """
         with self._lock:
-            row = self.conn.execute(
-                "SELECT 1 FROM positions WHERE symbol=? AND state IN ('open','closed')"
-                " AND IFNULL(qty,0) > 0 AND opened_at >= ? LIMIT 1",
-                (symbol, since_ts)).fetchone()
-            return row is not None
+            return self.conn.execute(
+                "SELECT strategy, meta FROM positions WHERE symbol=? AND state IN ('open','closed')"
+                " AND IFNULL(qty,0) > 0 AND opened_at >= ?", (symbol, since_ts)).fetchall()
 
     def get_scored_shadow_positions(self, *, since: float | None = None,
                                     limit: int | None = None) -> list[sqlite3.Row]:
