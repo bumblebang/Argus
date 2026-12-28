@@ -1,6 +1,6 @@
-"""뇌 그림자 A/B 채점 (1-B) — `argus brain-ab`.
+"""뇌 도전자 비교 채점 (1-B) — `argus brain-ab`.
 
-decisions.jsonl 의 A/B 사이클(manager.arm)을 20일 지수 대비로 채점해
+본선(decisions.jsonl)과 도전자(brain_ab_b.jsonl)의 같은 사이클 짝을 20일 지수 대비로 채점해
 data/brain_ab_latest.{json,md} 로 남긴다. 측정 전용(매매 경로 무관).
 
   python scripts/brain_ab.py
