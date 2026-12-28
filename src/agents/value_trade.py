@@ -19,10 +19,8 @@ from __future__ import annotations
 import json
 import os
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
-from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -35,13 +33,14 @@ from ..engine.entry_basis import BASIS_VALUE
 from ..focus import build_focus, attach_krx_fields
 from ..lessons import build_symbol_lessons
 from ..logging_setup import get_logger
+from ..market_hours import trading_date
 from ..session_policy import market_value_due, value_sessions_from_raw
 from ..value_scan import load_watchlist, WATCHLIST
 
 log = get_logger("agents.value_trade")
 
 DATA = ROOT / "data"
-_KST = ZoneInfo("Asia/Seoul")
+STATE_PATH = DATA / "value_trade_state.json"
 
 
 def _load_market_state(path: Path) -> dict:
@@ -609,9 +608,16 @@ def _last_close(df: pd.DataFrame) -> float | None:
     return px if px > 0 else None
 
 
-# ── 상태 파일(시장별 마지막 실행 KST 날짜) ──────────────────────────
-def _kst_date(now: float) -> str:
-    return datetime.fromtimestamp(now, tz=timezone.utc).astimezone(_KST).strftime("%Y%m%d")
+# ── 상태 파일(시장별 마지막 실행 거래일) ─────────────────────────────
+def _run_day(market: str, now: float) -> str:
+    """그 시장 현지 거래일(YYYYMMDD). KST 날짜로 적으면 미장 실행이 자정을 넘겼을 때
+    다음 날 몫을 이미 한 것이 된다."""
+    return trading_date(market, now).replace("-", "")
+
+
+def market_done(market: str, now: float, state_path: Path | None = None) -> bool:
+    """그 시장이 오늘(현지 거래일) 실행을 마쳤는가."""
+    return _load_state(state_path or STATE_PATH).get(market) == _run_day(market, now)
 
 
 def _load_state(path: Path) -> dict:
@@ -657,7 +663,7 @@ class ValueRunner:
         self.fetch_history_fn = fetch_history_fn or _default_fetch_history
         self.price_fn = price_fn
         self.watchlist_path = Path(watchlist_path) if watchlist_path else WATCHLIST
-        self.state_path = Path(state_path) if state_path else (DATA / "value_trade_state.json")
+        self.state_path = Path(state_path) if state_path else STATE_PATH
         # 결정 저널은 state 파일과 같은 디렉터리에 둔다(tmp 격리 시 자동 동반).
         self.journal_path = self.state_path.parent / "value_decisions.jsonl"
         # 쿨다운·깔때기도 state 와 같은 디렉터리 — 모듈 기본 경로를 쓰면 테스트가
@@ -667,6 +673,7 @@ class ValueRunner:
         self.market_state_path = (Path(market_state_path) if market_state_path
                                   else DATA / "market_state.json")
         self.now_fn = now_fn
+        self._orders_started = False
         agents_cfg = cfg.raw.get("agents", {})
         self.min_conviction = float(agents_cfg.get("min_conviction", 0.6))
         self.max_position_pct = float(cfg.risk.get("max_position_pct", 0.25))
@@ -737,12 +744,11 @@ class ValueRunner:
 
     # ── due 시장 판정 ────────────────────────────────────────────
     def _due_markets(self, cfg_v: dict, state: dict, now: float) -> list[str]:
-        """오늘(KST) 아직 안 돈 & value_trade.sessions(기본 정규장) 허용 시장."""
-        today = _kst_date(now)
+        """오늘(현지 거래일) 아직 안 돈 & value_trade.sessions(기본 정규장) 허용 시장."""
         value_sessions = value_sessions_from_raw(self.cfg.raw)
         due = []
         for m in cfg_v["markets"]:
-            if state.get(m) == today:
+            if state.get(m) == _run_day(m, now):
                 continue
             if not market_value_due(m, value_sessions, now):
                 continue
@@ -761,24 +767,43 @@ class ValueRunner:
 
         watchlist = load_watchlist(self.watchlist_path)
         summary: dict = {"due": due, "markets": {}}
-        today = _kst_date(now)
         for market in due:
+            day = _run_day(market, now)
+            self._orders_started = False
+            cooldown = (self.cooldown_path.read_bytes()
+                        if self.cooldown_path.exists() else None)
             try:
                 mres = self._run_market(market, cfg_v, watchlist, now)
             except Exception as e:                # 시장 단위로 삼켜 다른 시장 계속
-                log.exception("[value_trade][%s] 시장 사이클 실패(스킵): %s", market, e)
-                if self.store:
-                    try:
-                        self.store.log_event("value_error", None,
-                                             {"market": market, "err": str(e)})
-                    except Exception:
-                        pass
+                # 판단까지의 실패만 다시 해도 안전하다. 주문이 나갔을 수 있으면 오늘은 끝낸다 —
+                # 다시 돌리면 같은 종목을 또 산다.
+                retry = not self._orders_started
+                log.exception("[value_trade][%s] 시장 사이클 실패(%s): %s", market,
+                              "재시도 가능" if retry else "주문 단계 — 오늘은 재시도 안 함", e)
+                self._event("value_error", {"market": market, "day": day, "err": str(e),
+                                            "retry": retry})
+                if retry:                         # 실패한 시도를 연속 보류로 세지 않는다
+                    if cooldown is None:
+                        self.cooldown_path.unlink(missing_ok=True)
+                    else:
+                        self.cooldown_path.write_bytes(cooldown)
+                else:
+                    state[market] = day
+                    _save_state(self.state_path, state)
                 continue
             summary["markets"][market] = mres
-            # due 시장 state 갱신(오늘 날짜 기록, 원자적). 예외로 스킵한 시장은 미기록.
-            state[market] = today
+            # due 시장 state 갱신(거래일 기록, 원자적). 재시도할 시장은 미기록.
+            state[market] = day
             _save_state(self.state_path, state)
+            self._event("value_market_done", {"market": market, "day": day})
         return summary
+
+    def _event(self, kind: str, payload: dict) -> None:
+        if self.store:
+            try:
+                self.store.log_event(kind, None, payload)
+            except Exception as e:
+                log.warning("[value_trade] 이벤트 기록 실패(무시) %s: %s", kind, e)
 
     def _run_market(self, market: str, cfg_v: dict, watchlist: dict,
                     now: float) -> dict:
@@ -1047,6 +1072,15 @@ class ValueRunner:
                 return getattr(self.inner, name)
 
         capped_agent = _CapAgent(decision_agent, gated, eff_cap, funnel)
+        runner = self
+
+        class _Reviewer(ValidationAgent):
+            """검증이 끝나면 주문 단계 — 이후 실패는 재시도하지 않는다."""
+
+            def review(self, *a, **k):
+                out = super().review(*a, **k)
+                runner._orders_started = True
+                return out
 
         # 확신도는 코드 루브릭(score_value_buy)이 산출한다 — LLM 자가채점은 저널에
         # conviction_code[sym].llm 으로만 남는다. brief 는 도시에 대신 후보 항목 자체이고
@@ -1057,7 +1091,7 @@ class ValueRunner:
         cyc = run_cycle(
             context_json=context,
             decision_agent=capped_agent,
-            validation_agent=ValidationAgent(
+            validation_agent=_Reviewer(
                 val_llm, min_conviction=self.min_conviction,
                 code_floor=float(cfg_v["code_conviction_floor"])),
             broker=self.broker, risk=self.risk, price_lookup=price_lookup,

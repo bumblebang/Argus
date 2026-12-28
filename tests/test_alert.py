@@ -231,3 +231,48 @@ def test_sync_non_maintenance_500_still_alerts():
     err = 'Toss API error 500: {"error":{"code":"internal-error"}}'
     assert any("sync 불량" in r
                for r in ac._trading_health_reasons(_th({"KR": err})))
+
+
+# ── 밸류 실행 실패·해제 문구 ────────────────────────────────────────────
+def _value_db(tmp_path, monkeypatch, rows):
+    import sqlite3
+    db = tmp_path / "v.db"
+    con = sqlite3.connect(db)
+    con.execute("create table events(ts real, kind text, symbol text, payload text)")
+    con.executemany("insert into events values(?,?,null,?)",
+                    [(t, k, json.dumps(p)) for t, k, p in rows])
+    con.commit()
+    con.close()
+    monkeypatch.setattr(ac, "DB", db)
+
+
+def test_value_gave_up_alerts_until_next_success(tmp_path, monkeypatch):
+    rows = [(1, "value_market_done", {"market": "KR"}),
+            (2, "value_error", {"market": "KR", "retry": True}),
+            (3, "value_gave_up", {"market": "KR", "day": "2026-12-28", "tries": 3}),
+            (4, "value_market_done", {"market": "US"})]
+    _value_db(tmp_path, monkeypatch, rows)
+    assert ac._value_run_reasons() == ["밸류 실행 실패: KR 2026-12-28 — 3회 시도 모두 실패"]
+    (tmp_path / "v.db").unlink()
+    _value_db(tmp_path, monkeypatch, rows + [(5, "value_market_done", {"market": "KR"})])
+    assert ac._value_run_reasons() == []
+
+
+def test_value_order_phase_failure_alerts(tmp_path, monkeypatch):
+    _value_db(tmp_path, monkeypatch, [
+        (1, "value_error", {"market": "US", "day": "20261228", "retry": False})])
+    out = ac._value_run_reasons()
+    assert len(out) == 1 and "주문 단계" in out[0]
+    from src.ops_playbook import actions_for, format_push_body
+    acts = actions_for(out)
+    assert any("[value_trade]" in x for x in acts)
+    assert "[value_trade]" in format_push_body(out, acts)          # 푸시 본문까지 만들어진다
+    assert not any("[value_trade]" in x for x in actions_for(["다른 경보"]))
+
+
+def test_cleared_message_names_what_cleared():
+    title, body = ac.cleared_message(["실계좌 sync 불량(failed=KR)"], "ok")
+    assert "뇌" not in body and "sync 불량" in body and "brain" not in title
+    title, body = ac.cleared_message(["뇌 회로차단"], "circuit_open")
+    assert body.startswith("뇌 정상 재개") and "brain" in title
+    assert ac.cleared_message([f"{ac.LLM_STALL_TAG}: 뇌 — 10:00 부터 성공 없음"], "ok")[1].startswith("뇌 정상")

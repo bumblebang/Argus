@@ -451,3 +451,17 @@ def test_value_prompt_and_context_do_not_leak_threshold():
     assert "자동 거부" not in VALUE_TRADE_SYSTEM
     assert "0.6" not in VALUE_TRADE_SYSTEM
     assert "사이징에는 쓰이지 않는다" in VALUE_TRADE_SYSTEM
+
+
+def test_sell_blocked_when_owner_unreadable():
+    """원장을 못 읽으면 뇌 매도를 막는다 — 밸류 종목을 뇌가 팔 수 있게 열리지 않는다."""
+    from src.agents.cycle_runner import CycleRunner
+
+    class Broken:
+        def get_open_positions(self):
+            raise RuntimeError("database is locked")
+
+    r = CycleRunner.__new__(CycleRunner)
+    r.store = Broken()
+    assert "확인 실패" in r._sell_block_reason("A")
+    assert r._sell_block_reason("") is None

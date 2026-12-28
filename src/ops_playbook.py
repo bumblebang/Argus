@@ -54,6 +54,9 @@ def actions_for(reasons: list[str], *, brain_mode: str = "ok") -> list[str]:
     if not reasons and not actions and joined:
         add("ALERT.json 사유 확인")
 
+    if any(r.startswith("밸류 실행") for r in reasons):
+        add("logs/watch.log 의 [value_trade] 오류 확인 — 주문 단계면 토스 앱에서 접수 내역도 대조")
+
     return actions[:4]
 
 

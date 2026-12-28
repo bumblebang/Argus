@@ -503,3 +503,15 @@ def test_reconcile_adopt_cancels_shadow(tmp_path):
     assert store.get_pending_shadow_positions() == []
     assert len(store.get_open_positions()) == 1
     store.close()
+
+
+@pytest.mark.parametrize("holdings_ok,noted", [(False, {}), (True, {"KR": -300_000.0})])
+def test_cash_drop_not_called_withdrawal_when_holdings_failed(tmp_path, holdings_ok, noted):
+    """보유 조회가 실패한 회차의 현금 감소는 매수일 수 있다 — 출금으로 적지 않는다."""
+    from src.broker_sync import apply_reconcile_from_live
+    from src.paper_account import PaperAccount
+    acct = PaperAccount(cash={"KR": 1_000_000}, state_path=tmp_path / "a.json")
+    out = apply_reconcile_from_live(acct, None, {
+        "cash": {"KR": 700_000}, "items": [], "holdings_ok": holdings_ok, "cash_ok": True})
+    assert out["external_cash"] == noted
+    assert acct.cash["KR"] == 700_000
