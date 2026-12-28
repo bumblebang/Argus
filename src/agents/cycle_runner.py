@@ -248,14 +248,15 @@ class CycleRunner:
             positions.append(item)
         return {"cash": self.account.cash, "positions": positions}
 
-    def _value_owned_symbols(self) -> set[str]:
-        """밸류 트랙이 연 포지션 — 뇌의 매도 대상이 아니다."""
+    def _value_owned_symbols(self) -> set[str] | None:
+        """밸류 트랙이 연 포지션 — 뇌의 매도 대상이 아니다. 원장을 못 읽으면 None."""
         if not self.store:
             return set()
         try:
             rows = self.store.get_open_positions()
-        except Exception:
-            return set()
+        except Exception as e:
+            log.warning("보유 주체 확인 실패 — 뇌 매도를 막는다: %s", e)
+            return None
         out = set()
         for r in rows:
             try:
@@ -274,7 +275,12 @@ class CycleRunner:
         몇 주 안 움직이는 밸류 포지션을 매력 없다고 보기 쉽다. 코드 바닥(하드스톱·
         트레일링·빠른손 트리거)은 이 가드와 무관하게 계속 청산할 수 있다.
         """
-        if symbol and symbol in self._value_owned_symbols():
+        if not symbol:
+            return None
+        owned = self._value_owned_symbols()
+        if owned is None:
+            return "보유 주체 확인 실패 — 이번 사이클은 매도하지 않음(손절·트레일링은 계속 작동)"
+        if symbol in owned:
             return "밸류 트랙 소유 포지션 — 청산은 밸류 판단자/코드 바닥만(뇌 매도 차단)"
         return None
 

@@ -14,6 +14,7 @@
   B5. claude 인증 만료 임박(D-3~) — `claude auth status` 의 loginExpiresAt(6h 캐시)
        뇌: 마지막 brain_done 이후 에러 N건 / Athena·밸류 스캔: 마지막 실행이 done 0·failed>0
        시간 창이 아니라 '성공 기록'으로만 풀린다(재기동·휴장으로 꺼지지 않음).
+  B8. 밸류 실행 실패 — 그날 재시도까지 모두 실패했거나 주문 단계에서 중단(다음 성공이 푼다)
   B6. bot.db 백업 낡음/없음 — config db_backup.dir 최신 bot_*.db 가 max_age_hours(36) 초과
   C. (레거시 폴백) DB 최근 인증 에러 — mode 파일 없을 때
 
@@ -25,7 +26,7 @@
   → 슬라이딩 창이 '정상 복구' 거짓 신호를 만들던 원인.
 
 휴장 시에도 뇌 모드 경보는 유지한다(장 마감 ≠ 복구). CLEARED 푸시는
-mode 가 ok 로 돌아왔을 때만 '뇌 정상 재개' 로 보낸다.
+모든 사유가 사라졌을 때만 보내고, 무엇이 풀렸는지 적는다('뇌 정상 재개' 는 뇌 문제였을 때만).
 """
 from __future__ import annotations
 
@@ -875,6 +876,45 @@ def _db_backup_reasons(now: float, cfg_raw: dict | None) -> list[str]:
         return []
 
 
+def _value_run_reasons() -> list[str]:
+    """시장별 마지막 밸류 실행이 실패로 끝났는가. 다음 성공(value_market_done)이 지운다."""
+    if not DB.exists():
+        return []
+    con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=2.0)
+    try:
+        rows = con.execute(
+            "select kind, payload from events where kind in "
+            "('value_market_done','value_gave_up','value_error') order by ts desc limit 60").fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        con.close()
+    last: dict[str, str | None] = {}
+    for kind, payload in rows:
+        try:
+            p = json.loads(payload or "{}")
+        except (ValueError, TypeError):
+            continue
+        m = p.get("market")
+        if not m or m in last:
+            continue
+        if kind == "value_market_done":
+            last[m] = None
+        elif kind == "value_gave_up":
+            last[m] = f"밸류 실행 실패: {m} {p.get('day')} — {p.get('tries')}회 시도 모두 실패"
+        elif p.get("retry") is False:
+            last[m] = f"밸류 실행 중단: {m} {p.get('day')} — 주문 단계 오류, 재시도 안 함"
+    return [last[m] for m in sorted(last) if last[m]]
+
+
+def cleared_message(prev_reasons: list[str], prev_mode: str) -> tuple[str, str]:
+    """경보 해제 푸시 — 실제로 풀린 내용을 적는다."""
+    brain = prev_mode != "ok" or any(f"{LLM_STALL_TAG}: 뇌" in r for r in prev_reasons)
+    body = "해제: " + (" | ".join(prev_reasons) or "(사유 기록 없음)")
+    return (("Argus brain OK", f"뇌 정상 재개\n{body}") if brain
+            else ("Argus alert cleared", body))
+
+
 def main() -> int:
     now = time.time()
     hb_age, hb = _read_heartbeat(now)
@@ -937,6 +977,7 @@ def main() -> int:
     )
     reasons.extend(crosscheck_reasons(now))
     reasons.extend(_db_backup_reasons(now, cfg_raw))
+    reasons.extend(_value_run_reasons())
     if not auth_expired:
         reasons.extend(expiry_reasons)
     next_actions = actions_for(reasons, brain_mode=mode)
@@ -1014,9 +1055,8 @@ def main() -> int:
         }, ensure_ascii=False), encoding="utf-8")
         if was_active:
             _log("CLEARED", [], brain_mode=mode)
-            # 진짜 복구만 — 휴장으로 꺼진 것처럼 보이게 하지 않음(모드 ok 일 때만 여기 옴)
             if _ntfy_topic():
-                _push("Argus brain OK", "뇌 정상 재개")
+                _push(*cleared_message(prev_reasons, prev_mode))
         print("[alert] ok" + (" (휴장)" if not market_open else ""))
         if gauge.get("line"):
             print("[alert] 예산:", gauge["line"])

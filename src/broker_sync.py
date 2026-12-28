@@ -890,10 +890,11 @@ def apply_reconcile_from_live(account, store, data: dict,
         live_pos, live_mkt = {}, {}
     new_cash = dict(data.get("cash") or {})
     # 현금 덮기 전에 입출금 보정 — SoD 델타가 입금을 이익으로 위장하지 않게.
-    # 미체결 BUY 홀드 창은 제외(홀드 증감은 입출금이 아니다).
+    # 미체결 BUY 홀드 창은 제외(홀드 증감은 입출금이 아니다). 보유 조회가 실패한 회차도
+    # 제외한다 — 매수로 줄어든 현금을 출금으로 오인한다.
     ext = (_note_external_cash(account, new_cash, live_pos, live_mkt,
                                skip_markets=_hold_markets(account, store))
-           if new_cash else {})
+           if new_cash and data.get("holdings_ok") else {})
 
     for market, cash in new_cash.items():
         account.cash[market] = cash

@@ -46,8 +46,7 @@ from src.engine.universe_refresher import (UniverseRefresher,
 from src.universe_roll import core_refresh, mover_scan
 from src.agents.features import wake_has_gap_scan
 from src.market_hours import is_tradable, calendar_covers
-from src.session_policy import (make_tradable_fn, market_value_due, trading_sessions_from_raw,
-                                value_sessions_from_raw)
+from src.session_policy import make_tradable_fn, trading_sessions_from_raw
 from src.live_slice import build_fast_slice, apply_fast_slice
 from src.datasources.dart import fetch_recent_disclosures, fetch_earnings_actuals
 from src.datasources.earnings import dday_of, fetch_us_results
@@ -60,6 +59,7 @@ from src.engine.gateway import TossGateway
 from src.engine.loop import WatchLoop, WatchConfig, build_watchlist
 from src.engine.universe_provider import UniverseProvider
 from src.engine.brain import BrainWorker
+from src.engine.value_schedule import start_value_timer
 from src.engine.execution import ExitExecutor, EntryExecutor
 from src.engine.strategy_runner import StrategyRunner
 from src.engine.entry_basis import parse_signal_exit
@@ -77,7 +77,6 @@ from src.broker_sync import (apply_reconcile_from_live,
 
 log = get_logger("watch")
 
-_KST = ZoneInfo("Asia/Seoul")
 
 # Windows 절전 차단: 상주 프로세스가 도는 동안 시스템 슬립 금지(디스플레이는 꺼져도 됨).
 _ES_CONTINUOUS = 0x80000000
@@ -257,7 +256,7 @@ def _build_value_worker(cfg, gateway, store, broker, risk, args) -> BrainWorker 
     no-brain 아닐 때만. 결정=ClaudeCLIClient(value_trade.model), 검증=brain 과 동일 구성
     (claude_val_model). price_fn 은 gateway 배치 시세. broker/risk 는 데몬 공유 인스턴스.
 
-    BrainWorker(kind_prefix="value", cooldown 3600)로 감싸 반환 — 타이머가 하루 1회 wake.
+    BrainWorker(kind_prefix="value")로 감싸 반환 — value_schedule 이 하루 1회(실패 시 재시도) wake.
     """
     vt = value_trade_cfg(cfg)
     if not vt["enabled"]:
@@ -293,39 +292,9 @@ def _build_value_worker(cfg, gateway, store, broker, risk, args) -> BrainWorker 
                          price_fn=price_fn)
     log.info("밸류 워커 배선 — 결정=%s, 검증=%s, windows=%s",
              vt["model"], (val_model or vt["model"]), vt["windows"])
-    return BrainWorker(cycle_fn=runner.run, store=store, cooldown_sec=3600,
-                       kind_prefix="value")
-
-
-def _start_value_timer(worker, cfg, markets) -> threading.Event:
-    """하루 1회 wake 를 거는 가벼운 타이머 스레드(60초 간격). 실제 due/중복 판정은
-    ValueRunner.run() 이 state 파일로 최종 처리하므로 타이머는 러프해도 된다.
-
-    조건: 시장이 장중 & KST 시각 ≥ value_trade.windows[market] & 오늘 아직 미wake.
-    """
-    vt = value_trade_cfg(cfg)
-    windows = vt["windows"]
-    value_sessions = value_sessions_from_raw(cfg.raw)
-    stop = threading.Event()
-    woken: dict[str, str] = {}          # market -> 마지막 wake KST 날짜(중복 wake 방지)
-
-    def loop():
-        while not stop.wait(60):
-            try:
-                now = datetime.now(_KST)
-                now_ts = now.timestamp()
-                today, hhmm = now.strftime("%Y%m%d"), now.strftime("%H:%M")
-                for m in markets:
-                    if m not in windows or not market_value_due(m, value_sessions, now_ts):
-                        continue
-                    if hhmm >= windows[m] and woken.get(m) != today:
-                        worker.wake("value_daily")
-                        woken[m] = today
-            except Exception as e:
-                log.warning("밸류 타이머 오류(무시): %s", e)
-
-    threading.Thread(target=loop, name="value_timer", daemon=True).start()
-    return stop
+    # 같은 날 중복은 runner 의 state 가, 간격은 value_schedule 이 막는다 — 쿨다운이 있으면
+    # 실패 뒤 재시도가 건너뛰어진다.
+    return BrainWorker(cycle_fn=runner.run, store=store, cooldown_sec=0, kind_prefix="value")
 
 
 def _check_calendar_coverage(markets, store=None) -> list:
@@ -906,8 +875,8 @@ def main() -> int:
     value_timer_stop = None
     if value_worker:
         value_worker.start()
-        value_timer_stop = _start_value_timer(value_worker, cfg, markets)
-        log.info("밸류 트랙 활성 — 감시 루프와 분리된 하루 1회 진입 판단(cooldown 3600s).")
+        value_timer_stop = start_value_timer(value_worker, cfg, markets, store)
+        log.info("밸류 트랙 활성 — 감시 루프와 분리된 하루 1회 진입 판단(실패 시 20분 뒤 재시도, 최대 2회).")
     # 대시보드를 같은 프로세스 안 데몬 스레드로 병합(별도 pythonw 불필요, 읽기전용).
     dashboard_on = False
     if wcfg.get("dashboard", True):

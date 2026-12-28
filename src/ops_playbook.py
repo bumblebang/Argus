@@ -23,6 +23,9 @@ def actions_for(reasons: list[str], *, brain_mode: str = "ok") -> list[str]:
         add("watch 재기동 또는 gateway.refresh_market_sessions — data/market_sessions.json 확인")
         add("US: FINNHUB_API_KEY·Yahoo marketState vs 토스 calendar 대조")
 
+    if any(r.startswith("밸류 실행") for r in reasons):
+        add("logs/watch.log 의 [value_trade] 오류 확인 — 주문 단계면 토스 앱에서 접수 내역도 대조")
+
     if any("인증" in r for r in reasons) or mode == "auth_needed":
         add("scripts\\claude_login.bat 로 재로그인 후 다음 사이클 대기")
 

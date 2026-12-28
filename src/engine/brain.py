@@ -67,6 +67,7 @@ class BrainWorker:
         self._last_done = 0.0
         self._pending: dict | None = None
         self._lock = threading.Lock()
+        self.running = False   # 사이클 실행 중(타이머가 재시도 간격을 잴 때 본다)
         self.runs = 0          # 실제 사이클 실행 횟수(테스트/모니터링)
         self.skipped = 0       # 쿨다운으로 건너뛴 wake 수
         # 뇌 가용성 관측 — 세션 한도 등으로 사이클이 계속 실패하면 루프(하트비트)는 멀쩡한데
@@ -179,6 +180,7 @@ class BrainWorker:
             ctx = self._pending or {}
             self._pending = None
         self._log(f"{self.kind_prefix}_start", ctx)
+        self.running = True
         try:
             result = self._invoke_cycle(ctx)
             self.runs += 1
@@ -220,6 +222,7 @@ class BrainWorker:
             return False
         finally:
             self._last_done = self._now()
+            self.running = False
 
     def _handle_failure(self, e: BaseException, *, armed: bool) -> dict:
         err_s = str(e)[:300]
