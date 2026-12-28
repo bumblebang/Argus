@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.config import load_config, ROOT
 from src.logging_setup import setup_logging, get_logger
+from src.symbols import market_of_code
 from src.datasources.earnings import (fetch_kr_earnings, fetch_us_earnings,
                                       fetch_us_surprise_history)
 from src import paths as _paths
@@ -42,8 +43,8 @@ def _held_symbols(log) -> dict[str, str]:
     smap = acct.get("symbol_market") or {}
     out: dict[str, str] = {}
     for sym in (acct.get("positions") or {}):
-        # symbol_market 우선, 없으면 6자리 숫자=KR 관례로 판별
-        out[sym] = smap.get(sym) or ("KR" if sym.isdigit() and len(sym) == 6 else "US")
+        # symbol_market 우선, 없으면 코드 형태로 판별
+        out[sym] = smap.get(sym) or market_of_code(sym)
     return out
 
 

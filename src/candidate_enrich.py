@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 
 from .logging_setup import get_logger
+from .symbols import is_kr_code
 
 log = get_logger("src.candidate_enrich")
 
@@ -28,7 +29,7 @@ def fetch_fundamentals_kr(symbols: list[str], *, api_key: str | None = None,
                           spacing_sec: float = 0.6) -> dict[str, dict]:
     """DART 단일회사 재무 — symbols 목록만. 키 없으면 {}."""
     key = (api_key or os.getenv("DART_API_KEY") or "").strip()
-    syms = [str(s) for s in symbols if s and str(s).isdigit() and len(str(s)) == 6]
+    syms = [str(s) for s in symbols if is_kr_code(s)]
     if not key or not syms:
         return {}
     try:

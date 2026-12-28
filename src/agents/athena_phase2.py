@@ -11,6 +11,7 @@ import time
 from typing import Any, Iterable
 
 from ..logging_setup import get_logger
+from ..symbols import is_kr_code, market_of_code
 from .schemas import DossierLevelOutput, DossierOutput
 
 log = get_logger("agents.athena_phase2")
@@ -262,7 +263,7 @@ def _athena_queued(store, market: str, since_hours: float = 24.0,
                 if pm != mkt:
                     continue
             else:
-                looks_kr = str(sym).isdigit() and len(str(sym)) == 6
+                looks_kr = is_kr_code(sym)
                 if mkt == "KR" and not looks_kr:
                     continue
                 if mkt == "US" and looks_kr:
@@ -327,7 +328,7 @@ def scan_athena_triggers(store, p2cfg: dict, live_prices: dict[str, float], *,
         price = live_prices.get(sym)
         if price is None or price <= 0:
             continue
-        market = "KR" if str(sym).isdigit() and len(str(sym)) == 6 else "US"
+        market = market_of_code(sym)
 
         prev = (ma20.get(sym) or {}).get("close")
         if prev is None:

@@ -94,6 +94,7 @@ def main(argv: list[str] | None = None) -> int:
     from src.eval import nav as N
     from src.eval import nav_backfill as B
     from src.eval.nav_recorder import nav_cfg
+    from src.symbols import is_kr_code
     from src.datasources.history import fetch_history as _fetch
 
     def fetch_history(sym, **kw):
@@ -161,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
         mism = 0
         for ts, actual in qty_anchors:
             _, q = B.state_at(ts, effs, cash_now, qty_now, now_ts)
-            mine = {s: v for s, v in actual.items() if (s.isdigit() == (book == "KR"))}
+            mine = {s: v for s, v in actual.items() if is_kr_code(s) == (book == "KR")}
             if {s: round(v, 4) for s, v in q.items()} != {s: round(v, 4) for s, v in mine.items() if v}:
                 mism += 1
         print(f"    보유 수량 대조: live_sync {len(qty_anchors)}개 중 불일치 {mism}")

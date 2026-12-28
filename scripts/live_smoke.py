@@ -26,6 +26,7 @@ from src.config import load_config
 from src.logging_setup import setup_logging, get_logger
 from src.paper_account import PaperAccount
 from src.risk_gate import Order, RiskGate
+from src.symbols import market_of_code
 from src.toss_client import TossClient, TossAPIError
 
 log = get_logger("live_smoke")
@@ -75,10 +76,7 @@ def _print_holdings(client: TossClient, seq) -> None:
 
 
 def _infer_market(symbol: str) -> str:
-    s = str(symbol or "").strip()
-    if s.isdigit() and len(s) == 6:
-        return "KR"
-    return "US"
+    return market_of_code(symbol)
 
 
 def _guard_confirm(cfg, symbol: str, side: str, price: float) -> str | None:

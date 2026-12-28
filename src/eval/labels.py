@@ -18,14 +18,14 @@ from zoneinfo import ZoneInfo
 from ..market_hours import _SESSIONS
 from ..shadow_ledger import (KST, exit_close_on_calendar, horizon_calendar_days,
                              load_daily_series, pick_history_csv)
+from ..symbols import market_of_code
 
 MIN_N = 20
 
 
 def symbol_market(symbol: str) -> str:
-    """KR 6자리 vs 그 외 US."""
-    s = str(symbol or "")
-    return "KR" if s.isdigit() and len(s) == 6 else "US"
+    """KRX 단축코드면 KR, 그 외 US."""
+    return market_of_code(symbol)
 
 
 def asof_local_date(asof: datetime, market: str) -> date:

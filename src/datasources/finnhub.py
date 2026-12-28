@@ -11,6 +11,7 @@ import requests
 
 from .base import DataSource, SourceContext
 from ..logging_setup import get_logger
+from ..symbols import is_kr_code
 
 log = get_logger("src.finnhub")
 
@@ -85,7 +86,7 @@ def select_us_news_symbols(
 ) -> list[str]:
     """US 종목뉴스 대상: priority(보유·armed 등) 먼저, 유니버스로 패딩, max_n 캡.
 
-    KR 6자리 코드는 제외. 순서·중복 제거 유지.
+    KR 종목코드는 제외. 순서·중복 제거 유지.
     """
     if max_n <= 0:
         return []
@@ -95,7 +96,7 @@ def select_us_news_symbols(
         s = str(raw or "").strip()
         if not s or s in seen:
             continue
-        if s.isdigit() and len(s) == 6:
+        if is_kr_code(s):
             continue
         seen.add(s)
         out.append(s)
