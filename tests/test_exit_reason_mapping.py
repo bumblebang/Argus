@@ -129,3 +129,13 @@ def test_trailing_stop_is_not_promoted_to_thesis_invalidation():
         dict(_TRAIL_META, thesis_invalidation={"price": 141000.0})))
     assert [h.kind for h in tw.audit_position(
         explicit, price=140100.0, now=1789087338.7)] == ["price"]
+
+
+def test_value_judge_sell_is_not_brain():
+    """밸류 포지션의 'brain' 은 밸류 판단이다(구 행). 뇌 포지션은 그대로."""
+    assert refine_exit_reason("brain", {"source": "value"}) == "value"
+    assert refine_exit_reason("brain", '{"source": "value"}') == "value"
+    assert refine_exit_reason("brain", {"source": "brain"}) == "brain"
+    assert refine_exit_reason("brain") == "brain"
+    assert exit_reason_ko("value") == exit_reason_ko("brain", {"source": "value"}) == "밸류 판단"
+    assert refine_exit_reason("stop_hit", {"source": "value"}) == "stop_hit"

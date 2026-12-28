@@ -111,11 +111,13 @@ def main(argv: list[str] | None = None) -> int:
     tx_path = Path(args.tx_file) if args.tx_file else root / "data" / "nav_backfill_tx.json"
     if args.tx_file and tx_path.exists():
         txs = json.loads(tx_path.read_text(encoding="utf-8"))
+        tx_until = tx_path.stat().st_mtime      # 파일을 받은 시각까지만 안다
         print(f"거래내역 {len(txs)}건 (파일 {tx_path.name})")
     else:
         from src.toss_client import TossClient
         seq = (cfg.raw.get("broker") or {}).get("account_seq")
         client = TossClient(cfg.creds)
+        tx_until = time.time()
         d0 = (Date.fromisoformat(args.since) - timedelta(days=7)).isoformat()
         txs = client.list_transactions_all(seq, date_from=d0, max_pages=100)
         tx_path.write_text(json.dumps(txs, ensure_ascii=False), encoding="utf-8")
@@ -167,15 +169,10 @@ def main(argv: list[str] | None = None) -> int:
 
         bench_sym = ncfg["bench"].get(book)
         bench = _series(fetch_history(bench_sym, interval="1d", range_="1y", market=book))
-        last_due = None
-        for back in range(0, 7):
-            cand = N.record_due(book, now_ts - back * 86400)
-            if cand:
-                last_due = cand
-                break
+        last_due = B.last_due(book, now_ts)
         # 라이브 기록 이후 날짜도 복원한다 — 슬리브 기여를 현재까지 잇고, 라이브가 빠진 날을 메운다.
-        # 기록 시 live 행은 덮지 않는다(아래 --apply).
-        dates = [d for d in sorted(bench) if args.since <= d and (last_due is None or d <= last_due)]
+        # live 행의 평가액은 덮지 않는다. 오늘처럼 정식 기록이 아직 가능한 날도 쓰지 않는다.
+        dates = [d for d in sorted(bench) if last_due and args.since <= d <= last_due]
         syms = set(qty_now) | {s for e in effs for s in e["qty"]}
         closes = {bench_sym: bench}
         for s in sorted(syms):
@@ -200,9 +197,21 @@ def main(argv: list[str] | None = None) -> int:
             print(f"    TWR {pct(s['twr'])} · 지수 {pct(s.get('bench'))} · 지수 대비 {pct(s.get('excess'))}"
                   f" · 노출 매칭 초과 {pct(s.get('exposure_matched_excess'))}"
                   f" · 최대낙폭 {pct(s['max_drawdown'])} · 평균 노출 {pct(s.get('avg_exposure'))}")
-        all_rows += rows
+        stored = {r["date"]: r for r in store.nav_rows(book)}
+        writable = [r for r in rows if (stored.get(r["date"]) or {}).get("source") != "live"
+                    and not B.live_window_open(book, r["date"], now_ts)]
+        ledger = {**stored, **{r["date"]: r for r in writable}}
+        fixed = B.repair_rows(ledger.values(), txs, book, tx_from=since_ts, tx_until=tx_until,
+                              bench_symbol=bench_sym, bench=bench)
+        for r in fixed:
+            was = ledger[r["date"]]
+            print(f"    보정 {r['date']}({r['source']}) 외부흐름 {was.get('ext_flow')} → {r['ext_flow']}"
+                  f" · 지수 {(was.get('bench') or {}).get(bench_sym)} → {(r.get('bench') or {}).get(bench_sym)}")
+        ledger.update({r["date"]: r for r in fixed})
+        dirty = {r["date"] for r in writable} | {r["date"] for r in fixed}
+        all_rows += [ledger[d] for d in sorted(dirty)]
         if smap is not None and rows:
-            live = {r["date"]: r for r in store.nav_rows(book) if r["source"] == "live"}
+            live = {d: r for d, r in ledger.items() if r["source"] == "live"}
             eq = {r["date"]: r["equity"] for r in rows}
             eq.update({d: r["equity"] for d, r in live.items()})
             fl = {d: r["ext_flow"] for d, r in live.items()}
@@ -227,13 +236,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args.apply:
         print("\n(dry-run — 기록하지 않음. --apply 로 nav_daily 에 source=backfill 기록)")
         return 0
-    existing = {(r["date"], r["book"]): r["source"] for r in store.nav_rows()}
-    n = 0
-    for r in all_rows:
-        if existing.get((r["date"], r["book"])) == "live":
-            continue
-        n += int(store.upsert_nav(r, replace=True))
-    print(f"\n기록 {n}행 (live 행 보존)")
+    n = sum(int(store.upsert_nav(r, replace=True)) for r in all_rows)
+    print(f"\n기록 {n}행 (live 평가액 보존, 흐름·지수 보정 "
+          f"{sum(1 for r in all_rows if r['source'] == 'live')}행)")
     if all_sleeves:
         print(f"sleeve_daily 기록 {store.upsert_sleeves(all_sleeves)}행")
     return 0

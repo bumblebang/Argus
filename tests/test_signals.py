@@ -200,3 +200,19 @@ def test_status_reason_refreshes_without_transition(tmp_path):
     assert EP.apply_kill_rules(metrics={"m": -2.33, "m__n": 64}, path=path) == []
     exp = EP.load_registry(path)["experiments"][0]
     assert exp["status"] == "pass" and exp["status_reason"] == "m -2.33 not < -3.0 (n=64)"
+
+
+def test_obs_exclude_challenger_arm(tmp_path):
+    """도전자(B) 판단은 본선 뇌의 선별력·검증 효과로 세지 않는다."""
+    from src.engine.store import Store
+    st = Store(tmp_path / "b.db")
+    for sym, arm in (("A", "A"), ("B", "B"), ("C", None)):
+        for action, verdict in (("BUY", "vetoed"), ("HOLD", None)):
+            st.conn.execute(
+                "INSERT INTO decisions(ts, symbol, action, conviction, thesis, verdict, payload)"
+                " VALUES(?, ?, ?, 0.6, 't', ?, ?)",
+                (_ts(D0), sym, action, verdict, json.dumps({"manager": {"arm": arm} if arm else {}})))
+    st.conn.commit()
+    ctx = {"store": st, "data_dir": tmp_path, "since": _ts(D0) - 10}
+    assert {o["symbol"] for o in S.obs_brain_selection(ctx)} == {"A", "C"}
+    assert [o["symbol"] for o in S.obs_validator(ctx)] == ["A", "C"]

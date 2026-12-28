@@ -24,6 +24,7 @@ EXIT_REASON_KO = {
     "session_end": "종가 청산",
     "time_stop": "시간손절",
     "brain": "뇌 판단",
+    "value": "밸류 판단",
     "value_fair_high": "적정가 상단",
     "partial_exit": "부분 청산",
     "exit": "청산",
@@ -43,10 +44,13 @@ def _meta_dict(meta) -> dict:
 def refine_exit_reason(exit_reason, meta=None) -> str:
     """원장 exit_reason 을 포지션 meta 로 보정.
 
-    트레일 활성 상태로 닫힌 stop_hit 은 트레일링 스톱이다. 그 외는 원문 그대로
-    (분류를 새로 만들지 않는다 — 모르는 값은 건드리지 않고 흘린다).
+    트레일 활성 상태로 닫힌 stop_hit 은 트레일링 스톱이다. 밸류 포지션의 'brain' 은
+    밸류 판단이다 — 밸류 매도도 'brain' 으로 적던 때의 행이고, 뇌는 밸류 소유분을 못 판다.
+    그 외는 원문 그대로(분류를 새로 만들지 않는다 — 모르는 값은 건드리지 않고 흘린다).
     """
     er = str(exit_reason or "").strip()
+    if er == "brain" and _meta_dict(meta).get("source") == "value":
+        return "value"
     if er != STOP_HIT:
         return er
     return TRAIL_STOP if _meta_dict(meta).get("trail_active") else er

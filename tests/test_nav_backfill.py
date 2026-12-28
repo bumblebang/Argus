@@ -114,3 +114,101 @@ def test_record_ts_matches_live_recorder():
     assert N.record_due("KR", t - 60, {"KR": set()}) is None
     u = B.record_ts("US", "2026-12-18")
     assert N.record_due("US", u, {"US": set()}) == "2026-12-18"
+
+
+# ── 백필 뒤 정식 행 보정 ────────────────────────────────────────────────
+def _row(d, eq, flow, src="live", at=None, bench=None, note=None):
+    return {"date": d, "book": "KR", "ccy": "KRW", "equity": eq, "cash": eq, "mv": 0.0,
+            "ext_flow": flow, "dividend": None if flow is None else 0.0,
+            "interest": None if flow is None else 0.0, "fee": None if flow is None else 0.0,
+            "source": src, "bench": bench, "note": note,
+            "created_at": at or B.record_ts("KR", d) + (150 if src == "live" else 0)}
+
+
+def _fix(rows, txs, **kw):
+    kw = {"tx_from": 0.0, "tx_until": 9e12, **kw}
+    return B.repair_rows(rows, txs, "KR", **kw)
+
+
+def _apply(rows, fixed):
+    by = {r["date"]: r for r in rows}
+    by.update({r["date"]: r for r in fixed})
+    return [by[d] for d in sorted(by)]
+
+
+def _twr(rows):
+    return N.summarize(N.daily_returns(rows))["twr"]
+
+
+def test_backfilled_gap_does_not_count_deposit_twice():
+    """12-22 가 빠진 뒤 백필이 채우면, 그날 입금 50 이 12-22·12-23 두 행에 잡힌다."""
+    dep = [_cash("DEPOSIT", 50, _kst(2026, 12, 22, 10))]
+    gap = [_row("2026-12-21", 100.0, 0.0), _row("2026-12-23", 150.0, 50.0)]
+    assert _twr(gap) == pytest.approx(0.0)                    # 백필 전에는 맞다
+    rows = [gap[0], _row("2026-12-22", 150.0, 50.0, "backfill"), gap[1]]
+    assert _twr(rows) == pytest.approx(-1 / 3)                # 고치기 전 증상
+    fixed = _fix(rows, dep)
+    assert [(r["date"], r["ext_flow"], r["equity"]) for r in fixed] == [("2026-12-23", 0.0, 150.0)]
+    assert "flow_fixed(전 50.0)" in fixed[0]["note"]
+    after = _apply(rows, fixed)
+    assert _twr(after) == pytest.approx(0.0)
+    assert _fix(after, dep) == []                             # 두 번 돌려도 그대로
+
+
+def test_repair_leaves_correct_rows_alone():
+    dep = [_cash("DEPOSIT", 50, _kst(2026, 12, 22, 10)), _cash("WITHDRAWAL", 20, _kst(2026, 12, 23, 9))]
+    rows = [_row("2026-12-21", 100.0, 0.0), _row("2026-12-22", 150.0, 50.0), _row("2026-12-23", 130.0, -20.0)]
+    assert _fix(rows, dep) == []
+
+
+def test_repair_fills_unknown_flow_and_missing_bench_only():
+    div = _cash("DIVIDEND", 3, _kst(2026, 12, 22, 9))
+    rows = [_row("2026-12-21", 100.0, 0.0, bench={"069500": 10.0}),
+            _row("2026-12-22", 153.0, None, note="flow_unknown"),
+            _row("2026-12-23", 153.0, 0.0, bench={"069500": 12.0})]
+    out = _fix(rows, [_cash("DEPOSIT", 50, _kst(2026, 12, 22, 10)), div],
+               bench_symbol="069500", bench={"2026-12-22": 11.0, "2026-12-23": 99.0})
+    assert len(out) == 1
+    r = out[0]
+    assert (r["ext_flow"], r["dividend"], r["bench"], r["equity"]) == (50.0, 3.0, {"069500": 11.0}, 153.0)
+    assert r["note"] == "flow_fixed(전 없음)"
+
+
+def test_repair_does_not_carry_bench_forward():
+    rows = [_row("2026-12-21", 100.0, 0.0), _row("2026-12-22", 100.0, 0.0)]
+    assert _fix(rows, [], bench_symbol="069500", bench={"2026-12-21": 10.0}) == []
+
+
+def test_repair_skips_flows_outside_known_transactions():
+    """거래내역이 구간을 덮지 않으면 0 으로 덮어쓰지 않는다."""
+    rows = [_row("2026-12-21", 100.0, 0.0), _row("2026-12-22", 150.0, 50.0)]
+    assert _fix(rows, [], tx_until=rows[1]["created_at"] - 1) == []
+    assert _fix(rows, [], tx_from=rows[0]["created_at"] + 1) == []
+
+
+def test_repair_backfill_row_after_live_uses_live_record_time():
+    """정식 기록이 20:12 라 20:11 입금은 앞 행 몫이다 — 백필 행(20:10 기준)이 또 세지 않는다."""
+    dep = [_cash("DEPOSIT", 50, _kst(2026, 12, 21, 20, 11))]
+    rows = [_row("2026-12-18", 100.0, 0.0), _row("2026-12-21", 150.0, 50.0),
+            _row("2026-12-22", 150.0, 50.0, "backfill")]
+    out = _fix(rows, dep)
+    assert [(r["date"], r["ext_flow"]) for r in out] == [("2026-12-22", 0.0)]
+    assert _twr(_apply(rows, out)) == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("book,now,want", [
+    ("KR", datetime(2026, 12, 28, 11, 0, tzinfo=N.KST), "2026-12-24"),    # 월 마감 전 — 25 휴장·주말
+    ("KR", datetime(2026, 12, 28, 20, 11, tzinfo=N.KST), "2026-12-28"),
+    ("US", datetime(2026, 12, 26, 9, 0, tzinfo=N.KST), "2026-12-24"),     # 금(25) 휴장
+    ("US", datetime(2026, 12, 19, 9, 0, tzinfo=N.KST), "2026-12-18"),     # 주간 배치(토 09:00)
+    ("US", datetime(2026, 12, 22, 23, 0, tzinfo=N.KST), "2026-12-21"),    # 미장 개장 전
+])
+def test_last_due_before_and_after_close(book, now, want):
+    assert B.last_due(book, now.timestamp()) == want
+
+
+def test_live_window_open_until_local_midnight():
+    sat = datetime(2026, 12, 19, 9, 0, tzinfo=N.KST).timestamp()      # ET 금 19:00
+    assert B.live_window_open("US", "2026-12-18", sat)
+    assert not B.live_window_open("US", "2026-12-18", sat + 6 * 3600)
+    assert not B.live_window_open("KR", "2026-12-18", sat)

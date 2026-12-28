@@ -151,7 +151,8 @@ def run_cycle(*, context_json: str, decision_agent, validation_agent, broker, ri
               resolve_price_fn=None,
               day_enabled: bool = True,
               entry_plan_fn=None,
-              new_buys: str = "live") -> CycleResult:
+              new_buys: str = "live",
+              track: str = "brain") -> CycleResult:
     """결정→검증→집행. 데이트레(horizon='day') BUY 는 즉시 체결 대신 arm_fn 으로 라우팅.
 
     arm_fn(proposal, price)->bool 이 주어지면 day BUY 는 진입대기(armed)로 등록하고
@@ -179,6 +180,8 @@ def run_cycle(*, context_json: str, decision_agent, validation_agent, broker, ri
     new_buys='shadow' 면 검증을 통과한 BUY 를 주문·진입대기(armed) 없이 status='frozen'
     으로만 기록한다(뇌 신규 매수 동결, 1-A). 그림자 원장이 이 행을 '뇌:동결' 로 채점한다.
     SELL·보유 관리는 그대로. 기본 'live' — 밸류 경로는 이 인자를 넘기지 않는다.
+
+    track 은 이 판단의 주체('brain'|'value') — 매도의 exit_reason 으로 원장에 남는다.
 
     entry_plan_fn(proposal)->dict|None 이 주어지면 BUY 주문에 진입 계획을 실어 보낸다
     (라이브 working_orders meta). 접수는 됐지만 폴링 창 안에 안 채워진 주문(종가
@@ -425,7 +428,7 @@ def run_cycle(*, context_json: str, decision_agent, validation_agent, broker, ri
                     allow_fractional=frac_ovr)
             else:  # SELL: 보유 수량 전량
                 qty = broker.position(p.symbol).qty
-            exit_reason = "brain" if p.side == "SELL" else None
+            exit_reason = track if p.side == "SELL" else None
             buy_cap = notional_cap if p.side == "BUY" else None
             plan = None
             if p.side == "BUY" and entry_plan_fn is not None:

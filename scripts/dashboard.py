@@ -1891,11 +1891,11 @@ def _live_trade_why_thesis(e: dict, pl: dict, d: dict) -> tuple[str, str]:
         why = _reason_label(exit_raw, pl.get("reason"), closed.get("meta"))
 
     thesis = ""
-    want_thesis = (not why) or why in ("뇌 판단", "brain", "시간손절") or exit_raw == "time_stop"
+    want_thesis = (not why) or why in ("뇌 판단", "밸류 판단", "brain", "시간손절") or exit_raw == "time_stop"
     if want_thesis or (side in ("BUY", "SELL") and why):
         # 시간손절은 체결이 각성보다 늦을 수 있어 창을 넓힘. 그 외도 설명은 있으면 붙임.
         max_before = 6 * 3600 if (why == "시간손절" or exit_raw == "time_stop") else 1800
-        if why == "시간손절" or exit_raw == "time_stop" or why in ("뇌 판단", "brain") or not why:
+        if why == "시간손절" or exit_raw == "time_stop" or why in ("뇌 판단", "밸류 판단", "brain") or not why:
             thesis = _lookup_thesis(
                 d, e.get("symbol"), side, e.get("ts"), max_before_sec=max_before)
     return why, thesis

@@ -818,3 +818,6 @@ def test_value_runner_sells_holding_on_llm_sell(tmp_path):
     assert runner.broker.account.position("000001").qty == 0
     open_rows = store.get_open_positions()
     assert not any(r["symbol"] == "000001" for r in open_rows)
+    row = store.conn.execute(
+        "SELECT exit_reason FROM positions WHERE symbol='000001' AND state='closed'").fetchone()
+    assert row["exit_reason"] == "value"             # 뇌가 아니라 밸류 판단으로 남는다
