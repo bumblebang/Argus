@@ -3,6 +3,7 @@
 실제 네트워크 금지: fetch_history(regime 캔들)와 Yahoo HTTP(sentiment/markets)를 전부
 monkeypatch 로 가짜 데이터 주입. regime 라벨은 주입 캔들 기반 브레드스로 계산됨을 검증.
 """
+from datetime import datetime, timezone
 import json
 import types
 
@@ -82,12 +83,16 @@ def test_build_fast_slice_no_network_toss_untouched(monkeypatch):
     assert "regime" in out and out["regime"]["KR"]["n"] == 2
 
 
+_HEADLINE = {"title": "old headline",
+             "published": datetime.now(timezone.utc).isoformat()}
+
+
 def test_apply_fast_slice_preserves_other_slots(tmp_path):
     path = tmp_path / "market_state.json"
     # 기존 파일: 느린 슬롯(fundamentals/news/fx)이 채워져 있음.
     seed = MarketState()
     seed.merge({"fundamentals": {"AAPL": {"net_margin": 0.25}},
-                "news": [{"title": "old headline"}],
+                "news": [_HEADLINE],
                 "fx": {"USDKRW": 1380.0},
                 "regime": {"KR": {"label": "neutral"}},
                 "markets": {"KOSPI": {"last": 1.0}}})
@@ -106,7 +111,7 @@ def test_apply_fast_slice_preserves_other_slots(tmp_path):
     assert st.markets["KOSPI"]["last"] == 2500.0
     # 무관 슬롯은 보존
     assert st.fundamentals == {"AAPL": {"net_margin": 0.25}}
-    assert st.news == [{"title": "old headline"}]
+    assert st.news == [_HEADLINE]
     assert st.fx == {"USDKRW": 1380.0}
     # asof/fast_asof 갱신, batch_asof 는 전량 빌드 전까지 null( fast slice 가 시드 안 함)
     assert st.asof != old_asof

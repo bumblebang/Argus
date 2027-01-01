@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field
 from .config import ROOT
 from .leakguard import assert_no_leak
 from .logging_setup import get_logger
+from .news_time import balance_sources, recent_news
 
 log = get_logger("public_brief")
 
@@ -156,22 +157,19 @@ def _sectors(ms: dict) -> dict:
 
 
 def _headlines(ms: dict) -> list[dict]:
-    """뉴스 **제목만** 최대 12개. url·published 는 담지 않는다(산문 근거로 불필요)."""
+    """최근 48시간 뉴스 **제목만** 최대 12개(출처별 고르게). url·published 는 담지 않는다."""
     raw = ms.get("news")
     if not isinstance(raw, list):
         raw = ms.get("headlines")
     out: list[dict] = []
-    for n in (raw or []):
-        if not isinstance(n, dict) or not n.get("title"):
-            continue
+    fresh = recent_news(raw if isinstance(raw, list) else [], max_age_sec=48 * 3600)
+    for n in balance_sources(fresh, HEADLINE_LIMIT):
         item = {"title": str(n["title"])}
         if n.get("source"):
             item["source"] = str(n["source"])
         if n.get("symbol"):
             item["symbol"] = str(n["symbol"])
         out.append(item)
-        if len(out) >= HEADLINE_LIMIT:
-            break
     return out
 
 

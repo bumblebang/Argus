@@ -12,6 +12,8 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .news_time import recent_news
+
 
 @dataclass
 class MarketState:
@@ -38,7 +40,7 @@ class MarketState:
     foreign_exhaustion: dict = field(default_factory=dict)  # 외국인 한도·소진
     vkospi: dict = field(default_factory=dict)        # VKOSPI 스칼라
     index_constituents: dict = field(default_factory=dict)  # 지수 구성종목
-    news: list = field(default_factory=list)      # 뉴스/공시 헤드라인
+    news: list = field(default_factory=list)      # 뉴스/공시 헤드라인(최근 7일, 최신순)
 
     def merge(self, partial: dict) -> "MarketState":
         for k, v in (partial or {}).items():
@@ -50,6 +52,9 @@ class MarketState:
                         cur[kk].update(vv)
                     else:
                         cur[kk] = vv
+            elif k == "news" and isinstance(v, list):
+                # 덧붙이기만 하면 가장 오래된 기사가 앞에 남는다 — 최근 기간만 최신순으로 유지.
+                self.news = recent_news(v + list(cur or []))
             elif isinstance(cur, list) and isinstance(v, list):
                 cur.extend(v)
             else:

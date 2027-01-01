@@ -25,6 +25,7 @@ from ..indicators import sma, rsi
 from ..runner import candles_to_df, last_bar_trading_date, patch_live_price
 from ..market_hours import trading_date
 from ..logging_setup import get_logger
+from ..news_time import recent_news, with_date
 from ..security_filter import is_buy_ineligible
 from .tools import recommend_strategy
 
@@ -218,7 +219,7 @@ def assemble(items: list[dict], market_state: dict,
     funds = (market_state or {}).get("fundamentals", {})
     flows = (market_state or {}).get("flows", {})
     positioning = (market_state or {}).get("positioning", {})
-    news = (market_state or {}).get("news", [])
+    news = recent_news((market_state or {}).get("news"))      # 최근 7일·최신순
     candidates: list[dict] = []
     price_lookup: dict[str, float] = {}
 
@@ -231,7 +232,7 @@ def assemble(items: list[dict], market_state: dict,
             continue
         feat: dict = {"symbol": sym, "name": name, "market": market,
                       "fundamentals": funds.get(sym), "flows": flows.get(sym),
-                      "news": [n for n in news if n.get("symbol") == sym][:5]}
+                      "news": [with_date(n) for n in news if n.get("symbol") == sym][:5]}
         if it.get("force_include"):
             feat["force_include"] = True
         if it.get("serve_stub"):

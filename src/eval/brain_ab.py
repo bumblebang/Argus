@@ -28,6 +28,8 @@ from ..agents.brain_challenger import B_JOURNAL, CHALLENGERS
 
 WINDOW = 20
 MIN_N = 30
+# 이 시각 이전 짝은 채점하지 않는다 — 그때까지 두 뇌 모두 9월 초 헤드라인을 읽고 있었다(뉴스 시점 결함).
+VALID_FROM = {"b2": "2027-01-02T00:00:00+00:00"}
 LATEST_JSON = "brain_ab_latest.json"
 LATEST_MD = "brain_ab_latest.md"
 _NUM = re.compile(r"([+-]\d+(?:\.\d+)?)\s*$")
@@ -90,8 +92,8 @@ def _model(r: dict) -> str | None:
 
 
 def load_obs(journal: Path, b_journal: Path, *, cid: str = CHALLENGERS[-1],
-             ctx_loader: Callable[[str], dict | None] | None = None
-             ) -> tuple[list[dict], dict]:
+             ctx_loader: Callable[[str], dict | None] | None = None,
+             valid_from: str | None = None) -> tuple[list[dict], dict]:
     """같은 사이클의 A·B 판단 짝 → (관측, 짝 통계)."""
     from .archive import load_context, parse_context
 
@@ -101,10 +103,15 @@ def load_obs(journal: Path, b_journal: Path, *, cid: str = CHALLENGERS[-1],
         except Exception:
             return None
     loader = ctx_loader or _ctx
-    stats = {"challenger": cid, "tried": 0, "failed": 0, "pairs": 0, "since": None}
+    stats = {"challenger": cid, "tried": 0, "failed": 0, "pairs": 0, "since": None,
+             "excluded": 0}
+    valid_from = VALID_FROM.get(cid, "") if valid_from is None else valid_from
     b_rows: dict[str, dict] = {}
     for r in _rows(b_journal):
         if r.get("challenger") != cid or not r.get("ts"):
+            continue
+        if r["ts"] < valid_from:                 # 둘 다 UTC ISO 문자열 — 사전순 = 시간순
+            stats["excluded"] += 1
             continue
         stats["tried"] += 1
         if r.get("error") or r.get("proposals") is None:
@@ -263,7 +270,7 @@ def to_markdown(res: dict) -> str:
     md = ["# 뇌 도전자 비교 (1-B) — 20일 지수 대비", "",
           f"같은 입력 짝 {pr.get('pairs', 0)}사이클(도전자 {pr.get('challenger')}, 시작 "
           f"{str(pr.get('since') or '—')[:10]}) · 도전자 호출 {pr.get('tried', 0)}회 중 실패 "
-          f"{pr.get('failed', 0)}회",
+          f"{pr.get('failed', 0)}회" + (f" · 뉴스 수정 전 {pr['excluded']}회 제외" if pr.get("excluded") else ""),
           f"관측 {res.get('n_obs')} · 성숙 에피소드 {res.get('n_episodes')} · BUY 제안(미성숙 포함) "
           f"A {(ob.get('A') or {}).get('BUY')} / B {(ob.get('B') or {}).get('BUY')}",
           "", "| arm | BUY n | HOLD n | BUY 초과 | BUY 절대 | BUY−HOLD | 95% CI | 통과에 필요한 차이 |",

@@ -273,15 +273,20 @@ def test_fetch_ondemand_flows_dry_no_http():
     assert "AAPL" not in got  # KR 6자리만
 
 
+def _today() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).date().isoformat()
+
+
 def test_fetch_ondemand_news_kr_and_us(monkeypatch):
     """KR=네이버, US=Finnhub. 네트워크 없이 mock."""
     monkeypatch.setattr(
         "src.datasources.news.fetch_kr_stock_news",
-        lambda sym, per=3: [{"title": f"kr-{sym}", "source": "naver"}])
+        lambda sym, per=3: [{"title": f"kr-{sym}", "source": "naver", "date": _today()}])
     monkeypatch.setattr(
         "src.datasources.finnhub.fetch_company_news",
         lambda key, sym, per=3: [{"title": f"us-{sym}", "source": "Finnhub",
-                                  "date": "2026-01-01"}])
+                                  "date": _today()}])
     got = serve.fetch_ondemand_news(
         ["005930", "AAPL", "NVDA"], per=2, finnhub_key="K", spacing_sec=0)
     assert got["005930"][0]["title"] == "kr-005930"
@@ -293,7 +298,7 @@ def test_fetch_ondemand_news_skips_us_without_key(monkeypatch):
     monkeypatch.delenv("FINNHUB_API_KEY", raising=False)
     monkeypatch.setattr(
         "src.datasources.news.fetch_kr_stock_news",
-        lambda sym, per=3: [{"title": "k", "source": "n"}])
+        lambda sym, per=3: [{"title": "k", "source": "n", "date": _today()}])
     calls = []
 
     def boom(*a, **k):
@@ -311,7 +316,7 @@ def test_build_context_focus_compact_and_headline_limit(monkeypatch):
     from src.agents import context as ctx
     monkeypatch.setattr(ctx, "_notify_headline_trim", lambda *a: None)
     ms = {"news": [{"source": "t", "title": f"n{i}",
-                    "published": "2026-09-02T04:00:00+00:00"} for i in range(80)]}
+                    "published": _today()} for i in range(80)]}
     wide = build_context(ms, [{"symbol": "1", "market": "KR"}],
                          {"cash": 0, "positions": []}, {}, tier="scan")
     narrow = build_context(
