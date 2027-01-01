@@ -65,6 +65,7 @@ from src import paths as _paths  # noqa: E402
 DB = _paths.resolve("db", configured="data/bot.db")
 HEARTBEAT = _paths.resolve("watch_hb", configured="data/watch.heartbeat")
 BRAIN_MODE = _paths.resolve("brain_mode", configured="data/brain_mode.json")
+MARKET_STATE = ROOT / "data" / "market_state.json"
 ALERT = ROOT / "data" / "ALERT.json"
 ALERTS_LOG = ROOT / "data" / "alerts.jsonl"
 _PUSH_STATE = ROOT / "data" / "alert_push_state.json"
@@ -924,6 +925,19 @@ def _calendar_reasons(now: float) -> list[str]:
     return [f"휴장일 캘린더 미갱신: {m} {'·'.join(ys)}년" for m, ys in gaps.items() if ys]
 
 
+def _news_reasons(now: float) -> list[str]:
+    """뇌에 전달될 뉴스가 살아 있는지 — 파일 갱신 시각이 아니라 **기사 날짜**를 본다.
+
+    2026-09~12 에 배치는 매일 정상이었는데 내용은 9월 초 기사로 고정돼 있었다.
+    """
+    try:
+        ms = json.loads(MARKET_STATE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []                                # 파일 부재·손상은 배치·뇌 경보의 몫
+    from src.news_time import stale_reasons
+    return stale_reasons(ms.get("news"), now)
+
+
 def main() -> int:
     now = time.time()
     hb_age, hb = _read_heartbeat(now)
@@ -988,6 +1002,7 @@ def main() -> int:
     reasons.extend(crosscheck_reasons(now))
     reasons.extend(_db_backup_reasons(now, cfg_raw))
     reasons.extend(_calendar_reasons(now))
+    reasons.extend(_news_reasons(now))
     if not auth_expired:
         reasons.extend(expiry_reasons)
     next_actions = actions_for(reasons, brain_mode=mode)

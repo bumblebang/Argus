@@ -19,6 +19,12 @@ from tests.test_brain_freeze import _responder
 from tests.test_pipeline import _runner_with
 
 
+@pytest.fixture(autouse=True)
+def _no_cutoff(monkeypatch):
+    """채점 시작일은 전용 테스트에서만 본다 — 나머지는 임의 날짜 표본을 쓴다."""
+    monkeypatch.setattr(AB, "VALID_FROM", {})
+
+
 # ---------------------------------------------------------------- 프롬프트
 
 
@@ -256,6 +262,15 @@ def _journals(tmp_path, n=40, **b_extra):
 def _edit(path, fn):
     rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
     _write(path, fn(rows))
+
+
+def test_load_obs_skips_pairs_before_valid_from(tmp_path, monkeypatch):
+    """뉴스 시점 결함이 있던 기간의 짝은 지우지 않고 채점에서만 뺀다."""
+    a, b = _journals(tmp_path, 3)
+    monkeypatch.setattr(AB, "VALID_FROM", {"b2": f"{DAYS[2]}T00:00:00+00:00"})
+    obs, st = AB.load_obs(a, b, ctx_loader=lambda ref: None)
+    assert (st["excluded"], st["tried"], st["pairs"]) == (2, 1, 1)
+    assert {o["ts"][:10] for o in obs} == {str(DAYS[2])}
 
 
 def test_load_obs_pairs_with_features(tmp_path):

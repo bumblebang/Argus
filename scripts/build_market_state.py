@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src.config import load_config
 from src.logging_setup import setup_logging, get_logger
 from src.market_state import MarketState
+from src.news_time import append_archive, undated_sources
 from src.datasources import (SourceContext, TossInfoSource, BreadthSource,
                              EdgarSource, DartSource, SectorSource,
                              NewsSource, DartNewsSource, SentimentSource,
@@ -169,13 +170,25 @@ def main() -> int:
     else:
         out_path = live_path
     state = MarketState.load(live_path) if live_path.exists() else MarketState()
+    known_news, fetched_news = list(state.news), []
     for s in sources:
         try:
             partial = s.fetch(ctx)
             if partial:
+                fetched_news.extend(partial.get("news") or [])
                 state.merge(partial)
         except Exception as e:
             log.warning("소스 %s 실패(직전값 유지): %s", type(s).__name__, e)
+
+    # 날짜를 못 읽은 기사는 어디에도 전달되지 않는다 — 형식이 바뀐 출처를 로그로 드러낸다.
+    if undated := undated_sources(fetched_news):
+        log.warning("날짜를 읽지 못해 제외한 뉴스: %s", undated)
+    if not args.dry:
+        try:
+            added = append_archive(fetched_news, known_news, DATA_DIR / "archive" / "news")
+            log.info("뉴스 보관 %d건 추가", added)
+        except OSError as e:
+            log.warning("뉴스 보관 실패(무시): %s", e)
 
     # 공포지수는 regime/markets 가 다 채워진 뒤에 합성한다(--dry 는 네트워크 무접촉).
     if not args.dry:
@@ -219,7 +232,7 @@ def main() -> int:
         if k in ("KOSPI", "KOSDAQ")})
     log.info("  vkospi: %s", (state.vkospi or {}).get("close"))
     log.info("  warnings: %d", len(state.warnings or {}))
-    log.info("  news: %d건", len(state.news))
+    log.info("  news: %d건(최근 7일)", len(state.news))
     return 0
 
 

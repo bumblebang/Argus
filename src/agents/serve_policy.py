@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Iterable
 
+from ..news_time import recent_news, with_date
 from ..symbols import is_kr_code, market_of_code
 
 # 정기 각성 — scan tier(느린 슬롯 전량 vs shortlist 분기).
@@ -517,6 +518,12 @@ def fetch_ondemand_news(
     key = (finnhub_key if finnhub_key is not None
            else (os.getenv("FINNHUB_API_KEY") or "").strip())
     out: dict[str, list] = {}
+
+    def _put(sym: str, rows: list[dict]) -> None:
+        fresh = recent_news([{**r, "symbol": sym} for r in rows])   # 7일 넘은 기사는 '없음'으로
+        if fresh:
+            out[sym] = [with_date(n) for n in fresh]
+
     us: list[str] = []
     for s in symbols:
         if not s:
@@ -525,8 +532,7 @@ def fetch_ondemand_news(
         if is_kr_code(sym):
             rows = fetch_kr_stock_news(sym, per=per)
             if rows:
-                out[sym] = [{"source": r.get("source"), "title": r.get("title"),
-                             "symbol": sym} for r in rows]
+                _put(sym, rows)
         else:
             us.append(sym)
     if not key:
@@ -534,8 +540,7 @@ def fetch_ondemand_news(
     for i, sym in enumerate(us):
         rows = fetch_company_news(key, sym, per=per)
         if rows:
-            out[sym] = [{"source": r.get("source"), "title": r.get("title"),
-                         "symbol": sym, "date": r.get("date")} for r in rows]
+            _put(sym, rows)
         if spacing_sec and i < len(us) - 1:
             time.sleep(spacing_sec)
     return out

@@ -9,18 +9,18 @@ import json
 import time
 from collections import Counter
 from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from ..strategies import strategy_catalog
 from ..logging_setup import get_logger
+from ..news_time import balance_sources, recent_news, with_date
 from ..symbols import is_kr_code, market_of_code
 
 log = get_logger("agents.context")
 
-# scan: 배치 뉴스(~110건) 전부 + 여유. focus global headlines 는 select_headlines 가 macro 만.
-HEADLINE_LIMIT = 200
+# scan: 24시간 내 기사를 출처별로 고르게. focus global headlines 는 select_headlines 가 macro 만.
+HEADLINE_LIMIT = 60
 _DEFAULT_FOCUS_MACRO_LIMIT = 12
 _DEFAULT_FOCUS_MACRO_PAD = 8
 _DEFAULT_HEADLINE_TTL_HOURS = 24.0
@@ -74,64 +74,6 @@ def infer_wake_market(wake: dict | None, candidates: list[dict] | None,
     return None
 
 
-def _parse_news_ts(item: dict) -> float | None:
-    """published/pubDate/date/rcept_dt → epoch. 실패 시 None( TTL 통과 처리)."""
-    for key in ("published", "pubDate", "date", "rcept_dt"):
-        raw = item.get(key)
-        if raw is None or raw == "":
-            continue
-        s = str(raw).strip()
-        if len(s) >= 8 and s[:8].isdigit() and "T" not in s and " " not in s:
-            try:
-                dt = datetime.strptime(s[:8], "%Y%m%d").replace(tzinfo=timezone.utc)
-                return dt.timestamp()
-            except ValueError:
-                pass
-        try:
-            if "T" in s or s.endswith("Z"):
-                dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
-                return dt.timestamp()
-        except (TypeError, ValueError):
-            pass
-        try:
-            dt = parsedate_to_datetime(s)
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return dt.timestamp()
-        except (TypeError, ValueError, IndexError):
-            pass
-    return None
-
-
-def _news_fresh(item: dict, ttl_hours: float, now_ts: float) -> bool:
-    if ttl_hours <= 0:
-        return True
-    ts = _parse_news_ts(item)
-    if ts is None:
-        return True
-    return (now_ts - ts) <= ttl_hours * 3600
-
-
-def _compact_news_item(item: dict) -> dict:
-    return {"source": item.get("source"), "title": item.get("title"),
-            "symbol": item.get("symbol")}
-
-
-def _dedupe_append(out: list[dict], seen: set[tuple], item: dict, cap: int) -> bool:
-    """True if appended. cap 도달 시 False."""
-    if len(out) >= cap:
-        return False
-    key = (str(item.get("title") or ""), str(item.get("source") or ""),
-           str(item.get("symbol") or ""))
-    if key in seen:
-        return False
-    seen.add(key)
-    out.append(_compact_news_item(item))
-    return True
-
-
 def _priority_symbols(wake: dict | None, candidates: list[dict] | None) -> set[str]:
     syms: set[str] = set()
     w = wake or {}
@@ -158,13 +100,17 @@ def select_headlines(news: list[dict], *,
                      now_ts: float | None = None) -> list[dict]:
     """티어별 headlines 선택.
 
-    scan: TTL 필터 후 배치 순서 상한(기본 200). 초과 시 notify_trim 이면 로그만.
+    공통: 날짜를 모르는 기사는 빼고 최신순. 각 항목에 date·age_days 를 붙인다.
+    scan: TTL 필터 후 출처를 돌아가며 상한(기본 60). 초과 시 notify_trim 이면 로그만.
     focus: global 은 macro 위주(종목 뉴스는 candidates[].news·온디맨드).
       KR focus → macro_kr 우선 + macro_us pad(기본 8). US 종목 헤드라인 제외.
     """
-    raw = list(news or [])
     now = time.time() if now_ts is None else now_ts
-    fresh = [n for n in raw if _news_fresh(n, ttl_hours, now)]
+    max_age = ttl_hours * 3600 if ttl_hours > 0 else float("inf")
+    fresh = recent_news(news, now_ts=now, max_age_sec=max_age)      # 최신순·중복 제거·날짜 불명 제외
+
+    def _out(items: list[dict]) -> list[dict]:
+        return [{"symbol": None, **with_date(n, now_ts=now)} for n in items]
 
     if tier == "focus":
         lim = _DEFAULT_FOCUS_MACRO_LIMIT if limit is None else int(limit)
@@ -174,8 +120,6 @@ def select_headlines(news: list[dict], *,
         pad = max(0, min(int(focus_macro_pad), lim))
         macro_kr = [n for n in fresh if classify_news_item(n) == "macro_kr"]
         macro_us = [n for n in fresh if classify_news_item(n) == "macro_us"]
-        out: list[dict] = []
-        seen: set[tuple] = set()
         if mkt == "US":
             primary, cross = macro_us, macro_kr
             cross_n = min(pad, max(0, lim // 4))
@@ -183,23 +127,16 @@ def select_headlines(news: list[dict], *,
             primary, cross = macro_kr, macro_us
             cross_n = min(pad, lim)
         else:
-            primary = macro_kr + macro_us
+            primary = [n for n in fresh if classify_news_item(n) in ("macro_kr", "macro_us")]
             cross, cross_n = [], 0
-        room_primary = max(0, lim - cross_n)
-        for n in primary:
-            if len(out) >= room_primary:
-                break
-            _dedupe_append(out, seen, n, room_primary)
-        for n in cross:
-            if len(out) >= lim:
-                break
-            _dedupe_append(out, seen, n, lim)
-        return out[:lim]
+        out = balance_sources(primary, max(0, lim - cross_n))
+        out += balance_sources(cross, lim - len(out))
+        return _out(out)
 
     lim = HEADLINE_LIMIT if limit is None else int(limit)
     if len(fresh) > lim and notify_trim:
         _notify_headline_trim(len(fresh), lim)
-    return [_compact_news_item(n) for n in fresh[:lim]]
+    return _out(balance_sources(fresh, lim))
 
 
 def _trim_news(news: list[dict], *, limit: int = HEADLINE_LIMIT) -> list[dict]:
@@ -218,7 +155,7 @@ def _notify_headline_trim(total: int, limit: int) -> None:
     last_total = prev.get("total")
     if last_ts and (now - last_ts) < _TRIM_COOLDOWN_SEC and last_total == total:
         return
-    log.warning("헤드라인 한도 초과 — 전체 %d건 중 앞 %d건만 뇌에 전달", total, limit)
+    log.warning("헤드라인 한도 초과 — 전체 %d건 중 %d건만(출처별 최신순) 뇌에 전달", total, limit)
     try:
         _TRIM_STATE.parent.mkdir(parents=True, exist_ok=True)
         _TRIM_STATE.write_text(json.dumps(

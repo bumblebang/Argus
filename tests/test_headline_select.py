@@ -127,6 +127,7 @@ def test_athena_live_news_fallback(monkeypatch):
 
     ctx_batch = build_research_context(
         "196170", "알테오", "KR", history_df=None,
-        market_state={"news": [{"symbol": "196170", "source": "DART", "title": "batch"}]},
+        market_state={"news": [{"symbol": "196170", "source": "DART", "title": "batch",
+                                "published": _iso_utc(time.time() - 3600)}]},
         live_news=False)
     assert ctx_batch["news"][0]["title"] == "batch"

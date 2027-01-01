@@ -289,6 +289,7 @@ agents:
     focus_headline_limit: 12
     focus_macro_pad: 8
     headline_ttl_hours: 24
+    # 날짜를 읽지 못한 기사는 TTL 과 무관하게 제외된다(src/news_time.py).
     # 헤드라인 한도 초과 푸시 알림 끔(로그만). 구키 focus_trim_notify 도 동일 의미.
     headline_trim_notify: false
     focus_trim_notify: false

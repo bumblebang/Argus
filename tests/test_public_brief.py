@@ -9,6 +9,7 @@
 """
 import json
 import time
+from datetime import datetime, timezone
 
 import pytest
 
@@ -43,7 +44,7 @@ def _market_state(**kw) -> dict:
         "sectors": {"KR": {"by_sector": {"은행": 0.03}, "leaders": ["은행", "자동차"],
                            "laggards": ["반도체"]}},
         "news": [{"source": "한국경제", "title": f"헤드라인 {i}",
-                  "url": "https://example.com", "published": "Fri, 31 Jul 2026"}
+                  "url": "https://example.com", "published": datetime.now(timezone.utc).isoformat()}
                  for i in range(20)],
         # ── 아래는 전부 공개 컨텍스트에 들어오면 안 되는 것들 ──
         "portfolio": {"cash": 888000, "total_value": 12345678},

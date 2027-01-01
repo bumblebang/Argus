@@ -23,6 +23,7 @@ import pandas as pd
 from ..baserate import analyze
 from ..focus import build_focus, attach_krx_fields
 from ..logging_setup import get_logger
+from ..news_time import recent_news, with_date
 from ..symbols import is_kr_code
 from .features import technical_summary
 from .athena_inputs import AthenaInputs, fill_missing, input_flags
@@ -121,9 +122,8 @@ ATHENA_PROMPT_REV = hashlib.sha256(ATHENA_SYSTEM.encode("utf-8")).hexdigest()[:1
 
 
 def _batch_symbol_news(market_state: dict | None, symbol: str, *, limit: int = 10) -> list[dict]:
-    ms = market_state or {}
-    rows = [n for n in (ms.get("news") or []) if n.get("symbol") == symbol][:limit]
-    return [{"source": n.get("source"), "title": n.get("title")} for n in rows]
+    rows = recent_news((market_state or {}).get("news"), symbol=symbol, limit=limit)
+    return [with_date(n) for n in rows]
 
 
 def fetch_symbol_news(symbol: str, market: str, *, per: int = 5) -> list[dict]:
@@ -143,8 +143,8 @@ def fetch_symbol_news(symbol: str, market: str, *, per: int = 5) -> list[dict]:
                 return []
             from ..datasources.finnhub import fetch_company_news
             rows = fetch_company_news(key, sym, per=per)
-        return [{"source": r.get("source"), "title": r.get("title")}
-                for r in (rows or []) if r.get("title")]
+        # symbol 은 시간대(미국=뉴욕) 판단용. 날짜가 없으면 언제 기사인지 모른 채 읽게 된다.
+        return [with_date({**r, "symbol": sym}) for r in (rows or []) if r.get("title")]
     except Exception as e:
         log.warning("[%s] 종목 뉴스 live fetch 실패(배치 폴백): %s", sym, e)
         return []
