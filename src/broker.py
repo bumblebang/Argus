@@ -946,6 +946,12 @@ class Broker:
             if (str(order.side).upper() == "BUY"
                     and not self._shrink_buy_by_cancel_fill(order, base_kw)):
                 return True
+            if str(order.side).upper() == "SELL":
+                if not self._cap_sell_by_unapplied(order):
+                    self.last_result = ExecuteResult.rejected(
+                        self.last_reject_reason, **base_kw)
+                    return True
+                base_kw["order_qty"] = float(order.qty)
             try:
                 if not self.store.has_working_order(order.symbol, side=order.side):
                     return False
@@ -983,7 +989,8 @@ class Broker:
         base_kw["order_qty"] = float(new_qty)
         return True
 
-    def _try_release_same_side_working(self, order: Order, rows: list) -> bool:
+    def _try_release_same_side_working(self, order: Order, rows: list, *,
+                                       wait: bool = False) -> bool:
         """TTL 경과·공격 재지정가 working 을 execute 경로에서 즉시 취소.
 
         취소 확인된 행의 미반영 체결분(filled−applied)을 self._released_unapplied 에
@@ -1001,13 +1008,16 @@ class Broker:
             ttl_due = self._working_ttl_due(row, now)
             aggressive = _more_aggressive(
                 order.side, float(order.price), float(row.get("price") or 0.0))
-            if not ttl_due and not aggressive:
+            canceling = str(row.get("status") or "").upper() == "PENDING_CANCEL"
+            if not ttl_due and not aggressive and not canceling:
                 continue
-            why = "ttl" if ttl_due else "aggressive_replace"
+            why = ("cancel_check" if canceling
+                   else "ttl" if ttl_due else "aggressive_replace")
             log.info("[LIVE] 미체결 즉시 해제 시도(%s) id=%s %s %s @ %s → 새 %s",
                      why, row["order_id"], row["side"], row["symbol"],
                      row.get("price"), order.price)
-            if self._cancel_and_confirm(row["order_id"], row):
+            if self._cancel_and_confirm(row["order_id"], row,
+                                        settle_filled=False, wait=wait):
                 released = True
                 filled = float(self._cancel_fills.pop(str(row["order_id"]), 0.0) or 0.0)
                 applied = float(row.get("applied_qty") or 0.0)
@@ -1050,7 +1060,7 @@ class Broker:
                 continue
             log.info("[LIVE] 청산 전 반대편 BUY 취소 id=%s %s x%s @ %s",
                      row["order_id"], row["symbol"], row["qty"], row.get("price"))
-            ok = self._cancel_and_confirm(row["order_id"], row)
+            ok = self._cancel_and_confirm(row["order_id"], row, settle_filled=False)
             self._cancel_fills.pop(str(row["order_id"]), None)
             if not ok:
                 log.warning("[LIVE] 반대편 BUY 취소 실패 — SELL 은 계속 id=%s",
@@ -1580,21 +1590,45 @@ class Broker:
             log.warning("미체결 주문 조회 실패 id=%s: %s", order_id, e)
             return None
 
-    def _cancel_and_confirm(self, order_id: str, row: dict) -> bool:
-        """취소 요청 후 재조회로 확인. 확인 못 하면 레지스트리에 남긴다(재발주 계속 차단)."""
+    def _cancel_and_confirm(self, order_id: str, row: dict, *,
+                            settle_filled: bool = True, wait: bool = False) -> bool:
+        """취소 요청 후 재조회로 확인. 확인 못 하면 레지스트리에 남긴다(재발주 계속 차단).
+
+        취소 요청이 오류여도 재조회한다 — 409 already-* 는 '이미 종결'이라는 뜻이다.
+        settle_filled=False(주문 경로): 전량 체결이면 정산하지 않고 남긴다. 원장 반영은
+        재대사 몫이라, 먼저 풀면 반영 전까지 같은 주문이 한 번 더 나갈 수 있다.
+        wait=True(락 밖 청산): 종결이 아직 안 보이면 체결 대사와 같은 간격으로 잠깐 기다린다.
+        """
         if _is_local_order_id(order_id):
             log.warning("[LIVE] local 키 취소 불가 id=%s", order_id)
             return False
+        cancel_error = None
         try:
             self.client.cancel_order(self.account_seq, order_id)
         except Exception as e:
-            log.error("[LIVE] 미체결 취소 실패 id=%s (%s %s) — working 유지: %s",
-                      order_id, row["side"], row["symbol"], e)
-            self._emit_symbol("working_order_cancel_failed", row["symbol"],
-                              {"order_id": order_id, "error": str(e)})
-            return False
-        info = self._fetch_order(order_id) or {}
+            cancel_error = e
+        info = self._fetch_order(order_id)
+        if wait and cancel_error is None:
+            for _ in range(max(0, self.reconcile_poll_attempts - 1)):
+                if not info or _parse_execution(info)[0] in _TERMINAL:
+                    break
+                time.sleep(self.reconcile_poll_sec)
+                info = self._fetch_order(order_id)
         status, filled, avg, fee = _parse_execution(info)
+        if cancel_error is not None and status not in _TERMINAL | {"PENDING_CANCEL"}:
+            log.error("[LIVE] 미체결 취소 실패 id=%s (%s %s) — working 유지: %s",
+                      order_id, row["side"], row["symbol"], cancel_error)
+            self._emit_symbol("working_order_cancel_failed", row["symbol"],
+                              {"order_id": order_id, "error": str(cancel_error)})
+            return False
+        if not info:
+            # 조회 실패 — UNKNOWN 으로 덮으면 다음 주문이 이 행을 해제 대상에서 뺀다.
+            log.warning("[LIVE] 취소 확인 조회 실패 id=%s — working 유지", order_id)
+            return False
+        if status == "FILLED" and not settle_filled:
+            log.info("[LIVE] 이미 체결된 주문 id=%s (%s %s) — 재대사 반영 대기",
+                     order_id, row["side"], row["symbol"])
+            return False
         if status in _TERMINAL:
             self._cancel_fills[str(order_id)] = float(filled or 0.0)
         self._store_call(self.store.update_working_order, order_id,
@@ -1882,6 +1916,8 @@ class Broker:
                     log.warning("[LIVE] %s 매도수량 클램프 %s→%s (실 매도가능)",
                                 order.symbol, order.qty, sellable)
                     order.qty = sellable
+            elif not self._cap_sell_by_unapplied(order):
+                return False
 
         # 호가북은 여기서 1번만 조회해 스프레드 가드와 리밋가 산정이 함께 쓴다(MARKET_DATA 절약).
         ob = self._fetch_orderbook(order.symbol)
@@ -1895,6 +1931,30 @@ class Broker:
                 order.price = px
         if not self._retarget_buy_qty_to_cap(order):
             return False
+        return True
+
+    def _cap_sell_by_unapplied(self, order: Order) -> bool:
+        """원장에 아직 안 들어간 매도 체결분(filled-applied)만큼 매도 수량 상한을 낮춘다.
+
+        차감이 아니라 상한(min)이라, 매도가능으로 이미 줄인 수량을 두 번 깎지 않는다.
+        """
+        if self.store is None:
+            return True
+        try:
+            rows = self.store.get_working_orders(order.symbol, side="SELL",
+                                                 settled=True) or []
+        except Exception as e:
+            log.warning("[LIVE] 귀속 대기 매도 조회 실패 %s: %s", order.symbol, e)
+            return True
+        done = sum(max(0.0, float(r.get("filled_qty") or 0.0)
+                       - float(r.get("applied_qty") or 0.0)) for r in rows)
+        if done <= 1e-9:
+            return True
+        cap = float(self.account.position(order.symbol).qty) - done
+        if cap <= 1e-9:
+            self.last_reject_reason = "이미 매도 체결(원장 반영 대기)"
+            return False
+        order.qty = min(float(order.qty), cap)
         return True
 
     def _fetch_sellable(self, symbol: str) -> float | None:
@@ -1930,7 +1990,7 @@ class Broker:
             return False
         # 락 없이 — 취소·조회는 I/O 이고(sweep 도 락 밖에서 취소), 이 경로는 execute()
         # 의 락 밖 준비 단계라 락을 잡으면 하위호환 _execute_locked 와 교착할 수 있다.
-        return self._try_release_same_side_working(order, rows)
+        return self._try_release_same_side_working(order, rows, wait=True)
 
     def _retarget_buy_qty_to_cap(self, order: Order) -> bool:
         """BUY notional_cap 이 있으면 현재가 기준 qty 재절사. 진행 가능하면 True.
