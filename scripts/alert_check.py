@@ -66,6 +66,8 @@ DB = _paths.resolve("db", configured="data/bot.db")
 HEARTBEAT = _paths.resolve("watch_hb", configured="data/watch.heartbeat")
 BRAIN_MODE = _paths.resolve("brain_mode", configured="data/brain_mode.json")
 MARKET_STATE = ROOT / "data" / "market_state.json"
+VALUE_WATCHLIST = ROOT / "data" / "value_watchlist.json"
+FROZEN_STATE = ROOT / "data" / "state" / "frozen_inputs.json"
 ALERT = ROOT / "data" / "ALERT.json"
 ALERTS_LOG = ROOT / "data" / "alerts.jsonl"
 _PUSH_STATE = ROOT / "data" / "alert_push_state.json"
@@ -938,6 +940,34 @@ def _news_reasons(now: float) -> list[str]:
     return stale_reasons(ms.get("news"), now)
 
 
+def _frozen_reasons(now: float) -> list[str]:
+    """며칠째 변하지 않는 시황 값·재계산이 끊긴 밸류 배수(src/frozen_inputs.py)."""
+    from src.frozen_inputs import frozen_reasons, multiples_reasons, observe
+
+    def _read(p: Path) -> dict:
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    out: list[str] = []
+    ms = _read(MARKET_STATE)
+    if ms:
+        prev = _read(FROZEN_STATE)
+        state = observe(prev, ms, now)
+        if state != prev:
+            try:
+                FROZEN_STATE.parent.mkdir(parents=True, exist_ok=True)
+                tmp = FROZEN_STATE.with_name(FROZEN_STATE.name + ".tmp")
+                tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp, FROZEN_STATE)
+            except OSError:
+                pass                             # 다음 실행이 다시 센다
+        out += frozen_reasons(state)
+    return out + multiples_reasons(_read(VALUE_WATCHLIST), now)
+
+
 def main() -> int:
     now = time.time()
     hb_age, hb = _read_heartbeat(now)
@@ -1003,6 +1033,7 @@ def main() -> int:
     reasons.extend(_db_backup_reasons(now, cfg_raw))
     reasons.extend(_calendar_reasons(now))
     reasons.extend(_news_reasons(now))
+    reasons.extend(_frozen_reasons(now))
     if not auth_expired:
         reasons.extend(expiry_reasons)
     next_actions = actions_for(reasons, brain_mode=mode)
