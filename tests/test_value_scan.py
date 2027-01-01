@@ -621,6 +621,20 @@ class TestKrFundamentals:
         f = _kr_fundamentals("K", {"S": "C"}, "S", 1e13, {}, fetch_fn=fetch)
         assert f["revenue_eok"] == 4000
 
+    def test_기본_연도는_작년과_재작년(self, monkeypatch):
+        import datetime as dt
+        import src.value_scan as vs
+
+        class _D(dt.date):
+            @classmethod
+            def today(cls):
+                return cls(2027, 1, 1)
+        monkeypatch.setattr(vs, "date", _D)
+        seen = []
+        _kr_fundamentals("K", {"S": "C"}, "S", 1e13, {},
+                         fetch_fn=lambda k, c, y: seen.append(y))
+        assert seen[:2] == [2026, 2025]
+
     def test_2025_실패시_2024_폴백(self):
         cache = {}
         seen = []
@@ -630,7 +644,8 @@ class TestKrFundamentals:
             if y == 2025:
                 return None
             return _fin(y)                          # 2024·2023 은 성공
-        f = _kr_fundamentals("K", {"S": "C"}, "S", 1e13, cache, fetch_fn=fetch)
+        f = _kr_fundamentals("K", {"S": "C"}, "S", 1e13, cache, fetch_fn=fetch,
+                             years=(2025, 2024))
         # 당해 2025 실패 → 2024 폴백, 이어 성장률용 전년(2023) 조회.
         assert seen == [2025, 2024, 2023] and f["fiscal_year"] == 2024
         assert "2024" in cache["C"] and "2023" in cache["C"] and "2025" not in cache["C"]
