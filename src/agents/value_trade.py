@@ -508,6 +508,8 @@ VALUE_TRADE_SYSTEM = """\
    일회성 악재 소멸 등)가 여전히 살아있는가. 촉매가 사라졌거나 악화됐으면 HOLD.
 3. 밸류트랩 재확인 — risks/fundamentals 가 만성 저PBR 지주사·적자·재무 악화 등 구조적
    저평가(밸류트랩) 신호를 가리키면 HOLD. '싸진 것'이 아니라 '싼 이유가 있는 것'을 걸러라.
+   PBR·PER 은 fundamentals(valued_at 기준일의 시총)가 최신이다 — thesis·evidence 에 적힌
+   배수는 스캔 당시 값이니 다르면 fundamentals 를 따르라.
 4. 국면 — context.market_state(regime·sentiment·macro/_kr·markets)와 focus 를 읽어라.
    밸류 매수는 약세 국면 역행이 전제다. 따라서 regime 이 약세라는 이유만으로 HOLD 하지
    마라. 다만 sentiment.fear_greed / fear_kr 이 fear·extreme_fear 이고 급락이 진행 중이면

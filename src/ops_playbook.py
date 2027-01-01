@@ -29,6 +29,12 @@ def actions_for(reasons: list[str], *, brain_mode: str = "ok") -> list[str]:
     if any("뉴스 낡음" in r for r in reasons):
         add("logs/market_state.run.log·bot.run.log 의 '날짜를 읽지 못해 제외' 확인 후 argus market-state 재실행")
 
+    if any("멈춘 시황 값" in r for r in reasons):
+        add("해당 키를 만드는 소스(src/datasources)와 MarketState.merge 확인 — 값이 매일 바뀌어야 정상")
+
+    if any("밸류 배수 낡음" in r for r in reasons):
+        add("logs 의 '배수 재계산' 확인 후 argus value-scan 재실행")
+
     if any("인증" in r for r in reasons) or mode == "auth_needed":
         add("scripts\\claude_login.bat 로 재로그인 후 다음 사이클 대기")
 

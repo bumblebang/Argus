@@ -14,6 +14,13 @@ from pathlib import Path
 
 from .news_time import recent_news
 
+# 항목(KOSPI·fear_kr·KR …) 하나를 한 소스가 통째로 계산하는 슬롯. 키를 덧붙이면 더는 만들지
+# 않는 값이 영원히 남는다 — 2026-09~12 에 chg_session(+2.08%)·score_pct(99.6)·stale 이 그렇게
+# 고정돼 매수 판단에 인용됐다. 그래서 항목째 교체한다.
+_REPLACE_ITEMS = frozenset({"markets", "sentiment", "regime"})
+# 예외: regime.KR 의 전종목 등락은 KRX 배치만 만들고 장중 갱신은 모른다 — 교체 때 이어받는다.
+KRX_BREADTH = "krx_breadth"
+
 
 @dataclass
 class MarketState:
@@ -46,10 +53,14 @@ class MarketState:
         for k, v in (partial or {}).items():
             cur = getattr(self, k, None)
             if isinstance(cur, dict) and isinstance(v, dict):
-                # 1-level deep merge — regime.KR 보강이 기존 breadth 를 지우지 않게
                 for kk, vv in v.items():
-                    if isinstance(cur.get(kk), dict) and isinstance(vv, dict):
-                        cur[kk].update(vv)
+                    old = cur.get(kk)
+                    if not (isinstance(old, dict) and isinstance(vv, dict)):
+                        cur[kk] = vv
+                    elif k not in _REPLACE_ITEMS or set(vv) == {KRX_BREADTH}:
+                        old.update(vv)           # 여러 소스가 나눠 채우는 항목은 보강
+                    elif KRX_BREADTH in old:
+                        cur[kk] = {KRX_BREADTH: old[KRX_BREADTH], **vv}
                     else:
                         cur[kk] = vv
             elif k == "news" and isinstance(v, list):

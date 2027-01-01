@@ -314,7 +314,7 @@ class TestRunScan:
                      watchlist_path=tmp_path / "wl.json")
         assert s["done"] == 1
         wl = load_watchlist(tmp_path / "wl.json")
-        assert wl["INTC"]["fundamentals"] == fund
+        assert wl["INTC"]["fundamentals"].pop("valued_at") and wl["INTC"]["fundamentals"] == fund
 
     def test_ttl_신선_스킵_만료_재스캔(self, tmp_path):
         kw = self._setup(tmp_path)
@@ -708,11 +708,12 @@ class TestRunScanKrFundamentals:
                      news_kr_fn=lambda *a, **k: [], news_us_fn=lambda *a, **k: [],
                      fin_kr_fn=fin_kr, watchlist_path=tmp_path / "wl.json")
         assert s["done"] == 2
-        assert seen["005930"] == kr_fund           # KR 후보에 주입됨
+        kr_saved = seen["005930"]                  # KR 후보에 주입됨(+ 배수 기준일)
+        assert {k: v for k, v in kr_saved.items() if k != "valued_at"} == kr_fund
         assert seen["INTC"] == us_fund             # US 기존 fundamentals 안 덮임
         wl = load_watchlist(tmp_path / "wl.json")
-        assert wl["005930"]["fundamentals"] == kr_fund
-        assert wl["INTC"]["fundamentals"] == us_fund
+        assert wl["005930"]["fundamentals"] == kr_saved
+        assert wl["INTC"]["fundamentals"].pop("valued_at") and wl["INTC"]["fundamentals"] == us_fund
 
     def test_DART키_없으면_KR펀더멘털_스킵하고_완주(self, tmp_path, monkeypatch):
         monkeypatch.delenv("DART_API_KEY", raising=False)
@@ -738,6 +739,97 @@ class TestRunScanKrFundamentals:
         assert s["done"] == 1                       # DART 키 없어도 완주
         assert called == []                         # KR 펀더멘털 스킵
         assert seen["005930"] is None
+
+
+class TestMultiplesRefresh:
+    """재검증·지도의 PBR·PER 은 오늘 시총으로 — 첫 스캔 값에 묶이던 결함(2027-01-01)."""
+    OLD = {"pb": 1.34, "pe_trailing": 9.12, "roe": 0.15, "fiscal_year": 2025}
+    FIN = {"revenue": 5e12, "operating_income": 6e11, "net_income": 5e11, "equity": 4e12,
+           "total_assets": 8e12, "total_liabilities": 4e12, "current_assets": 3e12,
+           "current_liabilities": 2e12, "fiscal_year": 2025}
+
+    def _scan(self, tmp_path, monkeypatch, wl, *, caps=None, us_rows=(), dfs=None,
+              held=(), cache=None, markets=("KR",)):
+        monkeypatch.setenv("DART_API_KEY", "DKEY")
+        monkeypatch.delenv("FINNHUB_API_KEY", raising=False)
+        from src.datasources import dart
+        monkeypatch.setattr(dart, "load_corp_map", lambda *a, **k: {"042000": "C1", "111111": "C2"})
+        monkeypatch.setattr(dart, "fetch_financials", lambda *a, **k: None)
+        monkeypatch.setattr("src.value_fin_backfill.maybe_weekly_backfill",
+                            lambda *a, **k: {"ran": False})
+        monkeypatch.setattr("src.value_scan._load_fin_cache",
+                            lambda *a, **k: cache if cache is not None
+                            else {"C1": {"2025": dict(self.FIN)}, "C2": {"2025": dict(self.FIN)}})
+        saved = []
+        monkeypatch.setattr("src.value_scan._save_fin_cache", lambda d, *a, **k: saved.append(d))
+        p = tmp_path / "wl.json"
+        save_watchlist(wl, p)
+        seen = {}
+
+        def responder(schema, system, user):
+            c = json.loads(user)
+            seen[c["symbol"]] = c.get("fundamentals")
+            return ValueDossier(stance="undervalued", conviction=0.6, thesis="t",
+                                fair_low_pct=10, fair_high_pct=20)
+        now = datetime(2027, 1, 4, 7, 40, tzinfo=_KST).timestamp()
+        rows = [{"symbol": s, "name": s, "market_cap": c} for s, c in (caps or {}).items()]
+        run_scan(_cfg(markets=list(markets)), MockLLM(responder), limit=5, now_fn=lambda: now,
+                 fetch_ranking_fn=_ranking_fn(rows),
+                 fetch_history_fn=lambda s, m, **k: (dfs or {}).get(s, _df(last_ratio=0.9)),
+                 fetch_us_value_fn=_us_pool_fn(list(us_rows)),
+                 news_kr_fn=lambda *a, **k: [], news_us_fn=lambda *a, **k: [],
+                 watchlist_path=p, held_symbols=set(held))
+        return seen, load_watchlist(p), saved
+
+    def _entry(self, market="KR", fund=None, hours=200):
+        now = datetime(2027, 1, 4, 7, 40, tzinfo=_KST).timestamp()
+        return {"ts": now - hours * 3600, "stance": "undervalued", "name": "n", "market": market,
+                "conviction": 0.5, "fair_low_pct": 30.0, "thesis": "PBR 1.34",
+                "metrics": {"price": 90_000.0}, "fundamentals": dict(fund or self.OLD)}
+
+    def test_재검증_후보는_오늘_시총으로_다시_계산(self, tmp_path, monkeypatch):
+        seen, wl, saved = self._scan(tmp_path, monkeypatch, {"042000": self._entry()},
+                                     caps={"042000": 8e12}, held={"042000"})
+        assert seen["042000"]["pb"] == 2.0 and seen["042000"]["pe_trailing"] == 16.0
+        assert seen["042000"]["valued_at"] == "2027-01-04"
+        assert wl["042000"]["fundamentals"]["pb"] == 2.0
+        assert wl["042000"]["metrics"]["market_cap"] == 8e12
+        assert saved == []                                    # 재무 캐시는 건드리지 않음
+
+    def test_시총을_못_구하면_옛_배수를_유지하고_기준일은_안_찍는다(self, tmp_path, monkeypatch):
+        seen, wl, _ = self._scan(tmp_path, monkeypatch, {"042000": self._entry()},
+                                 held={"042000"})
+        assert seen["042000"] == self.OLD and "valued_at" not in wl["042000"]["fundamentals"]
+
+    def test_재판정하지_않은_종목도_배수만_갱신(self, tmp_path, monkeypatch):
+        before = self._entry(hours=5)                         # TTL 안 — LLM 미호출
+        seen, wl, _ = self._scan(tmp_path, monkeypatch, {"111111": before},
+                                 caps={"111111": 8e12})
+        after = wl["111111"]
+        assert seen == {} and after["fundamentals"]["pb"] == 2.0
+        for k in ("ts", "stance", "conviction", "fair_low_pct", "thesis"):
+            assert after[k] == before[k]
+        assert after["metrics"]["price"] == 90_000.0          # 적정가 밴드의 기준가
+
+    def test_US_재검증은_풀_값을_쓰고_풀_밖이면_가격으로_환산(self, tmp_path, monkeypatch):
+        old = {"pb": 2.0, "pe_trailing": 10.0, "pe_forward": 8.0, "eps_ttm": 5.0,
+               "market_cap_busd": 40.0, "roe": 0.2}           # 기준가 50
+        new = {"pb": 3.0, "pe_trailing": 15.0, "pe_forward": 12.0, "eps_ttm": 5.0,
+               "market_cap_busd": 60.0}
+        seen, _, _ = self._scan(
+            tmp_path, monkeypatch, {"INP": self._entry("US", old), "OUT": self._entry("US", old)},
+            us_rows=[{"symbol": "INP", "name": "INP", "fundamentals": new}],
+            dfs={s: _df(peak=50.0, last_ratio=0.8, volume=5e6) for s in ("INP", "OUT")},
+            held={"INP", "OUT"}, markets=("US",))
+        assert seen["INP"]["pb"] == 3.0 and seen["INP"]["roe"] == 0.2
+        assert seen["OUT"]["pb"] == 1.6 and seen["OUT"]["pe_trailing"] == 8.0   # 40/50
+        assert seen["OUT"]["market_cap_busd"] == 32.0 and seen["OUT"]["eps_ttm"] == 5.0
+
+    def test_US_환산은_적자_분할의심이면_하지_않는다(self):
+        from src.value_scan import rescale_us_multiples as r
+        assert r({"pb": 2.0, "pe_trailing": None, "eps_ttm": -1.0}, 40) is None
+        assert r({"pb": 2.0, "pe_trailing": 10.0, "eps_ttm": 50.0}, 20) is None
+        assert r({"pb": -11.1, "pe_trailing": 10.0, "eps_ttm": 10.0}, 90)["pb"] == -9.99
 
 
 class TestSchema:

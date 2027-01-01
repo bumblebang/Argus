@@ -73,11 +73,17 @@ class VkospiSource(DataSource):
         return {"vkospi": out}
 
 
+_BREADTH_LOOKBACK = 12     # 명절 연휴를 넘길 만큼(달력일)
+
+
 class KrxBreadthSource(DataSource):
     """전종목 등락 1회 스냅샷으로 KR regime 보강(상승종목 비율).
 
-    MA20 브레드스와 스케일이 다름 — regime.KR 에 breadth_up_pct / source 추가.
-    기존 breadth_above_ma20 은 덮지 않는다.
+    MA20 브레드스와 스케일이 다름 — regime.KR.krx_breadth 에 따로 담고
+    breadth_above_ma20 은 덮지 않는다.
+
+    장전 배치(08:30)에는 당일 행이 전부 '-' 다. 이를 보합으로 세어 늘 0%·risk_off 였다
+    → 등락이 있는 가장 최근 거래일을 쓰고 그 날짜(date)를 함께 싣는다.
     """
     name = "krx_breadth"
 
@@ -89,56 +95,68 @@ class KrxBreadthSource(DataSource):
 
     def fetch(self, ctx: SourceContext) -> dict:
         if ctx.dry:
-            return {"regime": {"KR": {
-                "breadth_up_pct": 0.45, "n_up": 450, "n_all": 1000,
-                "source_krx_breadth": "dry",
-            }}}
-        day = ymd()
-        cached = cache_get("krx_breadth", day)
-        if isinstance(cached, dict) and "breadth_up_pct" in cached:
-            return {"regime": {"KR": cached}}
-        client = connect(user=self.user, password=self.password,
-                         spacing_sec=self.spacing)
-        if client is None:
-            return {}
+            return {"regime": {"KR": {"krx_breadth": {
+                "date": "2026-01-02", "breadth_up_pct": 0.45, "n_up": 450,
+                "n_all": 1000, "source": "dry",
+            }}}}
+        client = None
+        today = date.today()
+        for back in range(_BREADTH_LOOKBACK):
+            d = today - timedelta(days=back)
+            if d.weekday() >= 5:
+                continue
+            cached = cache_get("krx_breadth", ymd(d))
+            if (isinstance(cached, dict) and cached.get("date")
+                    and (cached.get("n_up") or cached.get("n_down"))):
+                return {"regime": {"KR": {"krx_breadth": cached}}}
+            if client is None:
+                client = connect(user=self.user, password=self.password,
+                                 spacing_sec=self.spacing)
+                if client is None:
+                    return {}
+            slot = self._snapshot(client, d)
+            if slot is None:                 # 휴장·장전 — 하루 더 거슬러 간다
+                continue
+            if back > 0:                     # 당일은 장중일 수 있어 확정된 날만 캐시
+                cache_put("krx_breadth", ymd(d), slot)
+            log.info("krx_breadth: %s up_pct=%.3f n=%d",
+                     slot["date"], slot["breadth_up_pct"], slot["n_all"])
+            return {"regime": {"KR": {"krx_breadth": slot}}}
+        log.warning("krx_breadth: 최근 %d일에 등락 데이터 없음", _BREADTH_LOOKBACK)
+        return {}
+
+    @staticmethod
+    def _snapshot(client, d: date) -> dict | None:
+        """하루치 전종목 등락 집계. 거래가 없던 날(전부 '-')·표본 부족이면 None."""
         bld = bld_for("ohlcv_all") or "dbms/MDC/STAT/standard/MDCSTAT01501"
         up = down = flat = 0
         for mid in ("STK", "KSQ"):
             rows = client.get_rows(
-                bld, mktId=mid, trdDd=day, share="1", money="1",
+                bld, mktId=mid, trdDd=ymd(d), share="1", money="1",
             )
-            for r in rows:
-                fluc = r.get("FLUC_TP_CD") or r.get("FLUC_TP")
-                # 1=상승 2=하락 3=보합 (관례)
-                if str(fluc) == "1":
+            for r in rows or []:
+                # FLUC_RT 는 부호가 있는 등락률. '-'(거래 없음)는 세지 않는다.
+                chg = num(r.get("FLUC_RT") or r.get("CMPPREVDD_PRC"))
+                if chg is None:
+                    continue
+                if chg > 0:
                     up += 1
-                elif str(fluc) == "2":
+                elif chg < 0:
                     down += 1
                 else:
-                    chg = num(r.get("CMPPREVDD_PRC") or r.get("FLUC_RT"))
-                    if chg is None:
-                        flat += 1
-                    elif chg > 0:
-                        up += 1
-                    elif chg < 0:
-                        down += 1
-                    else:
-                        flat += 1
+                    flat += 1
         n = up + down + flat
-        if n < 50:
-            log.info("krx_breadth: 표본 부족 n=%s", n)
-            return {}
+        if n < 50 or not (up or down):
+            return None
         pct = up / n
-        slot = {
+        return {
+            "date": d.isoformat(),
             "breadth_up_pct": round(pct, 4),
             "n_up": up, "n_down": down, "n_flat": flat, "n_all": n,
             "label_up": label_of(pct),
-            "source_krx_breadth": "krx",
+            "source": "krx",
             "asof": datetime.now(timezone.utc).isoformat(),
         }
-        cache_put("krx_breadth", day, slot)
-        log.info("krx_breadth: up_pct=%.3f n=%d", pct, n)
-        return {"regime": {"KR": slot}}
 
 
 class IndexConstituentsSource(DataSource):

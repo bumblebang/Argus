@@ -44,7 +44,8 @@ _CNN_PREV = (("prev_close", "previous_close"), ("prev_1w", "previous_1_week"),
 # VKOSPI·풋콜은 Open API 부가입력(inputs)만 — 여기 가중치에 넣지 않는다(얇은 표본).
 _KR_WEIGHTS = {"breadth": 0.5, "drawdown": 0.3, "ret_5d": 0.2}
 _KR_COMPONENTS = tuple(_KR_WEIGHTS)
-_KR_NOTE = ("브레드스·지수낙폭·5일수익률 합성. 등급은 우리 이력 대비(50=평년). "
+_KR_NOTE = ("브레드스·지수낙폭·5일수익률 합성. 등급 기준은 rating_basis — percentile 은 "
+            "우리 이력 대비(50=평년), absolute 는 원점수 구간(이력 부족). "
             "VKOSPI·풋콜은 전일 KRX 부가입력(점수 가중치 아님). 성분 결측이면 과신 금지")
 # 이보다 짧은 **일별** 이력은 퍼센타일 등급을 붙이지 않는다(원점수 구간 사용).
 # 11-27 사고: 장중 25분 간격 400점(=약 9.5일)을 기준으로 삼아, 폭락만 담긴 열흘 대비

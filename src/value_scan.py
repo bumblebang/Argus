@@ -467,6 +467,66 @@ def refresh_candidate(sym: str, entry: dict, fetch_history_fn: Callable,
     return cand
 
 
+# ── 배수(PBR·PER) 현재화 ─────────────────────────────────────────
+# 배수는 시총(가격)에 따라 매일 변하는데, 재검증이 도시예의 옛 fundamentals 를 그대로
+# 물려받아 첫 스캔 값에 묶여 있었다(2027-01 실측: 저평가 KR 82종 중 40종이 10% 넘게 어긋남).
+_US_MULTIPLES = ("pb", "pe_trailing", "pe_forward", "market_cap_busd")
+_RANKING_POOL = 1000     # 시총 조회 깊이 — 풀(시장당 300) 밖으로 밀린 지도 종목까지 잡는다
+
+
+def _kst_day(ts: float) -> str:
+    return datetime.fromtimestamp(float(ts), _KST).strftime("%Y-%m-%d")
+
+
+def rescale_us_multiples(fund: dict, price: float | None) -> dict | None:
+    """US 배수를 현재가로 환산. 기준가 = eps_ttm × pe_trailing(같은 시점 야후 값).
+
+    스크리너 풀 밖 종목은 새 배수를 받을 길이 없어 가격 변화만큼만 옮긴다. 적자(PER 없음)나
+    기준가 대비 2.5배 넘는 차이(액면분할 의심)는 환산하지 않고 None.
+    """
+    eps, pe = fund.get("eps_ttm"), fund.get("pe_trailing")
+    if not price or not eps or not pe or eps <= 0 or pe <= 0:
+        return None
+    ratio = float(price) / (float(eps) * float(pe))
+    if not 0.4 <= ratio <= 2.5:
+        return None
+    return {**fund, **{k: round(float(fund[k]) * ratio, 2)
+                       for k in _US_MULTIPLES if fund.get(k) is not None}}
+
+
+def revalue_watchlist(watchlist: dict, *, caps: dict, us_fund: dict,
+                      corp_map: dict | None, fin_cache: dict, now: float) -> dict:
+    """지도 전체의 배수를 오늘 시총으로 다시 계산한다(LLM·DART 호출 0).
+
+    매수 단계와 Score 는 재판정이 몇 주 전인 종목도 읽는다. 판정(stance·밴드·가격)은 그대로
+    두고 fundamentals 의 배수와 metrics.market_cap 만 갱신하며 valued_at 에 기준일을 남긴다.
+    """
+    day = _kst_day(now)
+    out = {"KR": 0, "US": 0, "kr_no_cap": 0}
+    for sym, e in watchlist.items():
+        if not isinstance(e, dict):
+            continue
+        old = e.get("fundamentals") if isinstance(e.get("fundamentals"), dict) else {}
+        if e.get("market") == "US":
+            if us_fund.get(sym):
+                e["fundamentals"] = {**old, **us_fund[sym], "valued_at": day}
+                out["US"] += 1
+            continue
+        cap = caps.get(sym)
+        if not cap:
+            out["kr_no_cap"] += 1
+            continue
+        if (corp_map or {}).get(sym) not in fin_cache:
+            continue
+        f = _kr_fundamentals("", corp_map, sym, cap, fin_cache,
+                             fetch_fn=lambda *a, **k: None)
+        if f:
+            e["fundamentals"] = {**old, **f, "valued_at": day}
+            e["metrics"] = {**(e.get("metrics") or {}), "market_cap": cap}
+            out["KR"] += 1
+    return out
+
+
 # ── KR 재무 캐시 + 펀더멘털 계산 ──────────────────────────────────
 def _load_fin_cache(path: str | Path = FIN_CACHE) -> dict:
     """KR 재무 캐시 로드(실패는 빈 dict — 스캔을 막지 않는다)."""
@@ -764,14 +824,39 @@ def run_scan(cfg, llm, *, limit: int | None = None,
             skip=set(force), limit=max(0, limit - len(force)))
         force = force + extra
     fresh -= set(force)
+    # 풀 조회 때 받은 시총·US 배수를 기억해 재검증과 지도 재계산에 쓴다(시총 순위만 더 깊게 조회).
+    caps: dict[str, float] = {}
+    us_fund: dict[str, dict] = {}
+
+    def _ranking(nm: str, pool: int) -> list[dict]:
+        rows = fetch_ranking_fn(nm, pool=max(pool, _RANKING_POOL))
+        caps.update({r["symbol"]: r["market_cap"] for r in rows
+                     if r.get("symbol") and r.get("market_cap")})
+        return rows[:pool]
+
+    def _us_value(pool: int) -> list[dict]:
+        rows = fetch_us_value_fn(pool=pool)
+        us_fund.update({r["symbol"]: r["fundamentals"] for r in rows
+                        if r.get("symbol") and r.get("fundamentals")})
+        return rows
+
     refresh_cands: list[dict] = []
     for sym in force:
         entry = watchlist.get(sym) or {}
         c = refresh_candidate(sym, entry, fetch_history_fn, vcfg, now)
         if c:
             refresh_cands.append(c)
-    cands = scan_candidates(cfg, fetch_ranking_fn, fetch_history_fn, exclude=fresh,
-                            fetch_us_value_fn=fetch_us_value_fn)
+    cands = scan_candidates(cfg, _ranking, fetch_history_fn, exclude=fresh,
+                            fetch_us_value_fn=_us_value)
+    for c in refresh_cands:            # 옛 배수를 물려받은 재검증 후보를 오늘 값으로
+        sym, old = c["symbol"], c.get("fundamentals") or {}
+        if c["market"] == "KR" and caps.get(sym):
+            c["market_cap"] = caps[sym]        # 배수 계산은 아래 KR 펀더멘털 단계에서
+        elif c["market"] == "US":
+            new = ({**old, **us_fund[sym]} if us_fund.get(sym)
+                   else rescale_us_multiples(old, c.get("price")))
+            if new:
+                c["fundamentals"] = {**new, "valued_at": _kst_day(now)}
     force_set = {c["symbol"] for c in refresh_cands}
     ladder = [c for c in cands if c["symbol"] not in force_set]
     remain = max(0, limit - len(refresh_cands))
@@ -805,11 +890,13 @@ def run_scan(cfg, llm, *, limit: int | None = None,
                     c.setdefault("fundamentals", {}).update(extra)
             except Exception as e:
                 log.debug("[value][%s] US 재무 조회 실패(스킵): %s", sym, e)
-        if kr_fund_on and c["market"] == "KR" and "fundamentals" not in c:
+        # 재검증 후보는 옛 배수를 들고 오므로 시총이 있으면 다시 계산한다(실패 시 옛 값 유지).
+        if kr_fund_on and c["market"] == "KR" and (
+                c.get("market_cap") or "fundamentals" not in c):
             try:
                 f = fin_kr_fn(dart_key, corp_map, sym, c.get("market_cap"), fin_cache)
                 if f:
-                    c["fundamentals"] = f
+                    c["fundamentals"] = {**f, "valued_at": _kst_day(now)}
             except Exception as e:
                 log.debug("[value][%s] KR 펀더멘털 조회 실패(스킵): %s", sym, e)
         try:
@@ -866,6 +953,16 @@ def run_scan(cfg, llm, *, limit: int | None = None,
         done += 1
         log.info("[value][%s] %s (conv %.2f): %s",
                  sym, out.stance, out.conviction, out.thesis[:60])
+
+    # 이번에 재판정하지 않은 종목의 배수도 오늘 시총으로 — Score·매수 단계가 읽는다.
+    try:
+        rv = revalue_watchlist(watchlist, caps=caps, us_fund=us_fund, corp_map=corp_map,
+                               fin_cache=fin_cache, now=now)
+        save_watchlist(watchlist, watchlist_path)
+        log.info("[value] 배수 재계산: KR %d · US %d (KR 시총 없음 %d)",
+                 rv["KR"], rv["US"], rv["kr_no_cap"])
+    except Exception as e:
+        log.warning("[value] 배수 재계산 실패(직전 값 유지): %s", e)
 
     # S1: 전체 지도 Score 병기(정렬은 trade 쪽 S2).
     try:
