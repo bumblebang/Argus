@@ -124,6 +124,28 @@ CREATE TABLE IF NOT EXISTS issue_links(
 );
 CREATE INDEX IF NOT EXISTS ix_issue_links ON issue_links(sector, valid_to);
 
+-- 투자 의견서. 하루 한 장, 고치지 않는다
+CREATE TABLE IF NOT EXISTS opinions(
+  id INTEGER PRIMARY KEY, asof TEXT NOT NULL, made_at REAL NOT NULL, run_id INTEGER, body TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS opinion_scores(
+  opinion_id INTEGER NOT NULL, market TEXT NOT NULL, base_date TEXT, end_date TEXT, scored_at REAL,
+  move REAL, outcome TEXT, rps REAL, rps_usual REAL,      -- 지수 확률: 의견서와 '평소 비율'의 점수(작을수록 좋다)
+  spread REAL, spread_momentum REAL,                       -- 좋게 − 나쁘게 본 업종, 같은 일을 단순 규칙으로 했을 때
+  PRIMARY KEY(opinion_id, market)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS signal_scores(
+  asof TEXT NOT NULL, signal TEXT NOT NULL, market TEXT NOT NULL, days INTEGER NOT NULL,
+  n_on INTEGER, n_off INTEGER, mean_on REAL, mean_off REAL, median_on REAL, median_off REAL, scored_at REAL,
+  PRIMARY KEY(asof, signal, market, days)
+) WITHOUT ROWID;
+
+-- 종목 종가(신호 채점용). 한 주에 한 번, 최근 구간을 통째로 새 값으로 바꾼다 — 주식 분할이 섞이지 않게
+CREATE TABLE IF NOT EXISTS closes(symbol TEXT NOT NULL, date TEXT NOT NULL, close REAL NOT NULL,
+  PRIMARY KEY(symbol, date)) WITHOUT ROWID;
+
 -- 어디까지 읽었나. 실패하면 움직이지 않아 다음 회차가 이어 읽는다
 CREATE TABLE IF NOT EXISTS cursors(key TEXT PRIMARY KEY, learned_at REAL NOT NULL) WITHOUT ROWID;
 
@@ -235,7 +257,7 @@ class FlowStore:
             (kind, since_date))}
 
     # ── 숫자 ────────────────────────────────────────────────────────────
-    def _insert(self, table: str, rows: list[dict], verb: str) -> int:
+    def insert(self, table: str, rows: list[dict], verb: str) -> int:
         if not rows:
             return 0
         cols = list(rows[0])
@@ -248,13 +270,13 @@ class FlowStore:
 
     def add_estimates(self, rows: list[dict]) -> int:
         """같은 날 다시 받으면 그날 줄을 새 값으로 바꾼다(하루 한 장)."""
-        return self._insert("estimates", rows, "INSERT OR REPLACE")
+        return self.insert("estimates", rows, "INSERT OR REPLACE")
 
     def add_consensus(self, rows: list[dict]) -> int:
-        return self._insert("consensus", rows, "INSERT OR REPLACE")
+        return self.insert("consensus", rows, "INSERT OR REPLACE")
 
     def add_links(self, rows: list[dict]) -> int:
-        return self._insert("links", rows, "INSERT OR REPLACE")
+        return self.insert("links", rows, "INSERT OR REPLACE")
 
     def add_mark(self, kind: str, subject: str, event: str, *, asof: str, now: float,
                  market: str | None = None, value: float | None = None, detail: dict | None = None) -> None:
@@ -270,7 +292,7 @@ class FlowStore:
             " AND event<>'off'", (kind,))}
 
     def add_targets(self, rows: list[dict]) -> int:
-        return self._insert("targets", rows, "INSERT OR IGNORE")
+        return self.insert("targets", rows, "INSERT OR IGNORE")
 
     def add_series(self, name: str, points: Iterable[tuple[str, float]], *,
                    now: float | None = None) -> int:
@@ -320,6 +342,10 @@ class FlowStore:
                 "INSERT INTO runs(job,started_at,ended_at,ok,seen,added,detail) VALUES(?,?,?,?,?,?,?)",
                 (job, started_at, time.time() if ended_at is None else ended_at, int(ok), seen, added,
                  json.dumps(detail or {}, ensure_ascii=False)))
+
+    def put_closes(self, symbol: str, points: list[tuple[str, float]]) -> None:
+        with self.conn:
+            self.conn.executemany("INSERT OR REPLACE INTO closes VALUES(?,?,?)", [(symbol, d, v) for d, v in points])
 
     def cursor(self, key: str) -> float:
         r = self.conn.execute("SELECT learned_at FROM cursors WHERE key=?", (key,)).fetchone()

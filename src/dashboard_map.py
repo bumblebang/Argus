@@ -10,6 +10,8 @@ from datetime import datetime
 from html import escape
 from pathlib import Path
 
+from . import dashboard_opinion
+
 STALE_H = 30
 MAP_CSS = """
 .map-wrap{overflow-x:auto;}
@@ -211,7 +213,7 @@ def _links_html(board: dict) -> str:
     return "".join(p)
 
 
-def render(board: dict | None, now: float) -> str:
+def render(board: dict | None, now: float, opinion: dict | None = None) -> str:
     p = ['<div class="tabpage page-map">']
     if not board:
         p.append("<div class=panel style='margin-top:18px'><span class=muted>투자 지도 자료가 아직 없습니다. "
@@ -223,7 +225,7 @@ def render(board: dict | None, now: float) -> str:
         old = f" <span class=b-bear>{STALE_H}시간 넘게 갱신되지 않음</span>" if now - made > STALE_H * 3600 else ""
         body = [f"<div class=sub style='margin-top:14px'>{when} 기준 · 06:30과 20:30에 갱신 · "
                 f"기록용이라 뇌와 밸류의 판단에는 들어가지 않습니다{old}</div>",
-                _env_html(board), _outlook_html(board), _sector_html(board), _links_html(board)]
+                dashboard_opinion.render(opinion, now), _env_html(board), _outlook_html(board), _sector_html(board), _links_html(board)]
         p += body
     except Exception as e:  # noqa: BLE001 — 이 탭의 오류가 관제 화면 전체를 막지 않게
         p.append(f"<div class=panel><span class=muted>지도 표시 오류: {escape(type(e).__name__)}</span></div>")

@@ -1,4 +1,4 @@
-"""수집 작업 — 출처에서 받아 flow.db 에 쌓는다. 매매 파일은 읽기만 한다. AI 는 쟁점 작업에서만 부른다.
+"""수집 작업 — 출처에서 받아 flow.db 에 쌓는다. 매매 파일은 읽기만 한다. AI 는 쟁점과 의견서 작업에서만 부른다.
 
 작업(job)마다 실행 기록(runs)을 남긴다. 한 출처가 실패해도 나머지는 계속한다.
 """
@@ -20,6 +20,8 @@ from ..news_time import parse_news_ts
 from . import board as B
 from . import daily as D
 from . import links as L
+from . import opinion as P
+from . import score as K
 from . import sources as S
 from . import story as T
 from .http import Blocked, Http
@@ -34,6 +36,7 @@ SERIES_YEARS = 11               # '최근 10년 중 위치'를 셀 만큼
 REVISION_DAYS = 400             # 나중에 고쳐지는 지표(고용·물가)를 다시 훑는 기간
 HISTORY_PER_DAY = 25            # Alpha Vantage 무료 한도
 CHUNK = 80
+CLOSE_KEEP = 130                # 채점용으로 남기는 종가(거래일) — 가장 긴 비교가 60거래일
 
 
 @dataclass
@@ -412,6 +415,7 @@ def job_links(ctx: Ctx, st: FlowStore) -> Result:
         for s, pts in chunk:
             if pts:
                 closes[s.market][s.symbol] = pts
+                st.put_closes(s.symbol, pts[-CLOSE_KEEP:])
 
     # 국내 종목은 전망을 받을 때 알아낸 야후 기호(.KS/.KQ)가 있는 것만
     stat = _each(fetch, [s for s in ctx.universe if s.market == "US" or s.symbol in known], ctx.workers, save)
@@ -443,14 +447,18 @@ def ai_config(raw: dict) -> dict:
     return (raw.get("flow") or {}).get("ai") or {}
 
 
+def _caller(ctx: Ctx) -> Caller | None:
+    """AI 호출 창구. 뇌가 정상이 아니면 없음 — 구독 사용량을 뇌에 남긴다."""
+    gate = lambda: brain_ok(ctx.data_dir / "state")          # noqa: E731 — 호출마다 다시 본다
+    return Caller(ctx.db, client_factory(ctx.raw, ctx.data_dir), gate=gate, now=ctx.now,
+                  cap=float(ai_config(ctx.raw).get("daily_cap_usd", DAILY_CAP_USD))) if gate() else None
+
+
 def job_issues(ctx: Ctx, st: FlowStore) -> Result:
     """새 사건을 AI 에게 읽혀 쟁점을 이어 쓴다. 뇌가 정상이 아니면 이번 회차는 쉰다."""
-    cfg = ai_config(ctx.raw)
-    gate = lambda: brain_ok(ctx.data_dir / "state")          # noqa: E731 — 호출마다 다시 본다
-    if not gate():
+    call = _caller(ctx)
+    if call is None:
         return Result(False, detail={"error": "뇌가 정상 상태가 아니라 쉼"})
-    call = Caller(ctx.db, client_factory(ctx.raw, ctx.data_dir), cap=float(cfg.get("daily_cap_usd", DAILY_CAP_USD)),
-                  gate=gate, now=ctx.now)
     held, under = roles(ctx.data_dir)
     got = D.run(ctx.db, call, now=ctx.now, syms=ctx.universe, held=held, sector_of=sectors(ctx.data_dir))
     T.write(T.build(st, now=ctx.now, held=held, undervalued=under, names={s.symbol: s.name for s in ctx.universe}),
@@ -458,13 +466,39 @@ def job_issues(ctx: Ctx, st: FlowStore) -> Result:
     return Result(got.pop("ok"), got["symbols"], got["kept"], got)
 
 
+# ── 채점표·투자 의견서 ──────────────────────────────────────────────────
+def _write_opinion_page(ctx: Ctx, st: FlowStore) -> None:
+    if (page := K.page(st, now=ctx.now)) is not None:
+        B.write(page, ctx.db.with_name(K.FILE))
+
+
+def job_score(ctx: Ctx, st: FlowStore) -> Result:
+    """기한이 된 예측과 신호를 채점한다. 통신·AI 없음."""
+    a, b = K.score_opinions(st, now=ctx.now), K.score_signals(st, now=ctx.now)
+    _write_opinion_page(ctx, st)
+    return Result(True, a + b, a + b, {"opinions": a, "signals": b})
+
+
+def job_opinion(ctx: Ctx, st: FlowStore) -> Result:
+    """오늘의 투자 의견서 한 장."""
+    call = _caller(ctx)
+    if call is None:
+        return Result(False, detail={"error": "뇌가 정상 상태가 아니라 쉼"})
+    op = P.write(st, call, now=ctx.now, sector_of=sectors(ctx.data_dir), track=K.track(st))
+    _write_opinion_page(ctx, st)
+    return Result(True, 1, 1, {"id": op["id"], "capped": call.capped})
+
+
 JOBS: dict[str, Callable[[Ctx, FlowStore], Result]] = {
     "news": job_news, "symbols": job_symbols, "outlook": job_outlook, "outlook_kr": job_outlook_kr,
     "rates": job_rates, "reports": job_reports, "history": job_history, "seed": job_seed,
-    "links": job_links, "boards": job_boards, "issues": job_issues}
-DAILY = ("symbols", "outlook", "outlook_kr", "rates", "reports", "history", "links", "boards", "issues")
-AFTER = ("links", "boards", "issues")            # 앞 작업들이 받은 자료를 쓰므로 차례대로 마지막에
-ONCE_A_DAY = frozenset({"outlook", "outlook_kr", "history"})
+    "links": job_links, "boards": job_boards, "issues": job_issues,
+    "score": job_score, "opinion": job_opinion}
+DAILY = ("symbols", "outlook", "outlook_kr", "rates", "reports", "history", "links", "boards", "issues",
+         "score", "opinion")
+AFTER = ("links", "boards", "issues", "score", "opinion")        # 앞 작업들이 받은 자료를 쓰므로 차례대로 마지막에
+ONCE_A_DAY = frozenset({"outlook", "outlook_kr", "history", "opinion"})
+AI_JOBS = frozenset({"issues", "opinion"})       # 비용이 들어 flow.ai.enabled 를 따로 켜야 돈다
 
 
 def run_job(name: str, ctx: Ctx, *, force: bool = False) -> Result | None:
@@ -477,7 +511,9 @@ def run_job(name: str, ctx: Ctx, *, force: bool = False) -> Result | None:
                 return None
         if name == "links" and not force and not L.stale(st.last_ok(name), ctx.now):
             return None
-        if name == "issues" and not ai_config(ctx.raw).get("enabled"):       # AI 비용이 드는 작업은 따로 켠다
+        if name in AI_JOBS and not ai_config(ctx.raw).get("enabled"):
+            return None
+        if name == "opinion" and not force and ctx.today.weekday() == 6:     # 일요일엔 새로 닫힌 장이 없다
             return None
         t0 = time.time()
         try:

@@ -48,6 +48,7 @@ data/context_archive/
 data/athena_replay/
 data/krx_cache/
 data/llm_inbox/
+data/llm_lean/
 # Phase 2 레이아웃 — nested 원장/인박스/백업(git add -A 사고 방지)
 data/state/
 data/inbox/

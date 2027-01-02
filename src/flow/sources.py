@@ -297,18 +297,35 @@ class Yahoo:
             params={"range": rng, "interval": "1d"}).json())
 
 
+# 마감 뒤 종가가 자리 잡을 때까지 기다리는 시간(분). 아침 06:30 회차는 미국 마감 30분 뒤다.
+# 한국은 야후가 마감을 15:00 으로 적어 실제 마감(15:30)까지 더 둔다.
+SETTLE_MIN = {"Asia/Seoul": 60}
+
+
+def _session_over(meta: dict, tz: ZoneInfo, now: datetime) -> bool:
+    """오늘 정규장이 끝났나. 마감 시각을 모르면 아니라고 본다."""
+    end = ((meta.get("currentTradingPeriod") or {}).get("regular") or {}).get("end")
+    if not end:
+        return False
+    wait = timedelta(minutes=SETTLE_MIN.get(str(tz), 25))
+    return datetime.fromtimestamp(end, tz).date() == now.astimezone(tz).date() and now.timestamp() >= end + wait.total_seconds()
+
+
 def parse_yahoo_chart(body: dict, *, now: datetime | None = None) -> list[tuple[str, float]]:
-    """일별 종가. 아직 끝나지 않은 오늘 봉은 뺀다 — 장중 값이 종가로 굳지 않게."""
+    """일별 종가. 장이 끝나지 않은 오늘 봉은 뺀다 — 장중 값이 종가로 굳지 않게."""
     res = ((body.get("chart") or {}).get("result") or [None])[0]
     if not res:
         return []
-    tz = ZoneInfo((res.get("meta") or {}).get("exchangeTimezoneName") or "America/New_York")
-    today = (now or datetime.now(timezone.utc)).astimezone(tz).date()
+    meta = res.get("meta") or {}
+    tz = ZoneInfo(meta.get("exchangeTimezoneName") or "America/New_York")
+    now = now or datetime.now(timezone.utc)
+    today = now.astimezone(tz).date()
+    done = _session_over(meta, tz, now)
     closes = ((res.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
     out: dict[str, float] = {}
     for ts, c in zip(res.get("timestamp") or [], closes):
         d = datetime.fromtimestamp(ts, tz).date()
-        if c is not None and d < today:
+        if c is not None and (d < today or d == today and done):
             out[d.isoformat()] = round(float(c), 6)
     return sorted(out.items())
 
@@ -412,10 +429,20 @@ SERIES: dict[str, tuple[str, str, str, str]] = {
     "kospi": ("yahoo", "^KS11", "D", "코스피"),
     "kosdaq": ("yahoo", "^KQ11", "D", "코스닥"),
 }
+# 업종 ETF — 의견서의 업종 예측을 채점하는 잣대. 코스피에는 통신·유틸리티·부동산을 대표할 ETF 가 마땅치 않다
+_SECTOR_CODES = {
+    "US": {"정보기술": "XLK", "금융": "XLF", "에너지": "XLE", "소재": "XLB", "산업재": "XLI", "유틸리티": "XLU",
+           "경기소비재": "XLY", "필수소비재": "XLP", "헬스케어": "XLV", "부동산": "XLRE", "커뮤니케이션": "XLC"},
+    "KR": {"정보기술": "139260.KS", "금융": "139270.KS", "에너지": "139250.KS", "소재": "139240.KS", "산업재": "227550.KS",
+           "경기소비재": "139290.KS", "필수소비재": "227560.KS", "헬스케어": "227540.KS"}}
+SECTOR_ETF = {m: {sec: f"etf_{code.split('.')[0].lower()}" for sec, code in by.items()} for m, by in _SECTOR_CODES.items()}
+SERIES.update({SECTOR_ETF[m][sec]: ("yahoo", code, "D", f"{'미국' if m == 'US' else '한국'} {sec} ETF")
+               for m, by in _SECTOR_CODES.items() for sec, code in by.items()})
 # 정책이 바뀔 때만 움직이는 값 — '며칠째 같다'가 고장이 아니다
 STEP_SERIES = frozenset({"us_fed_funds", "kr_base", "fed_futures"})
 # 국내 지표 — 연휴가 길어 날짜 간격이 미국보다 크다
-KR_SERIES = frozenset({"kr_3y", "kr_10y", "kr_aa_3y", "kr_bbb_3y", "kr_base", "usdkrw", "kospi", "kosdaq"})
+KR_SERIES = frozenset({"kr_3y", "kr_10y", "kr_aa_3y", "kr_bbb_3y", "kr_base", "usdkrw", "kospi", "kosdaq",
+                       *SECTOR_ETF["KR"].values()})
 
 
 def parse_fred(body: dict) -> list[tuple[str, float]]:

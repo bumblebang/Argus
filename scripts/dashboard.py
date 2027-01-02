@@ -47,6 +47,7 @@ VALUE_WATCHLIST = ROOT / "data" / "value_watchlist.json"
 VALUE_DECISIONS = ROOT / "data" / "value_decisions.jsonl"
 CONFIG = ROOT / "config.yaml"
 FLOW_BOARD = _paths.data_root() / "data" / "state" / "flow_board.json"   # 투자 지도(수집 쪽이 만든다)
+FLOW_OPINION = _paths.data_root() / "data" / "state" / "flow_opinion.json"    # 투자 의견서·채점표
 FLOW_STORY = _paths.data_root() / "data" / "state" / "flow_story"        # 쟁점 기록(날짜별 한 장)
 
 _KST = ZoneInfo("Asia/Seoul")
@@ -1684,6 +1685,7 @@ def _gather(flow_day: str | None = None) -> dict:
     data["sentiment"] = sent if isinstance(sent, dict) else {}
     data["fear_history"] = _read_fear_history()
     data["map"] = dashboard_map.load(FLOW_BOARD)
+    data["opinion"] = dashboard_map.load(FLOW_OPINION)
     data["flow"] = dashboard_flow.load(FLOW_STORY, flow_day)
     data["trades"] = _store_trade_stats(
         data.get("closed_pos"),
@@ -4390,7 +4392,7 @@ def render(d: dict) -> str:
     parts.append(_research_html(d))
     parts.append(_perf_html(d))
     parts.append(_value_html(d))
-    parts.append(dashboard_map.render(d.get("map"), now))
+    parts.append(dashboard_map.render(d.get("map"), now, d.get("opinion")))
     parts.append(dashboard_flow.render(d.get("flow"), now))
     parts.append(_system_html(d))
     parts.append('</div>')  # .tabs
