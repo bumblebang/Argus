@@ -17,10 +17,12 @@ from zoneinfo import ZoneInfo
 
 from ..logging_setup import get_logger
 from ..news_time import parse_news_ts
+from . import board as B
+from . import links as L
 from . import sources as S
 from .http import Blocked, Http
 from .store import FlowStore
-from .universe import Sym, load_universe, name_keys, names_company
+from .universe import Sym, load_universe, name_keys, names_company, roles, sectors
 
 log = get_logger("src.flow")
 _KST = ZoneInfo("Asia/Seoul")
@@ -392,10 +394,52 @@ def job_seed(ctx: Ctx, st: FlowStore) -> Result:
                   {"files": len(seeds) + len(months), "unnamed": unnamed, "undated": total["undated"]})
 
 
+# ── 연결(민감도) ────────────────────────────────────────────────────────
+def job_links(ctx: Ctx, st: FlowStore) -> Result:
+    """최근 2년 주가로 시장·금리·유가·신용 민감도를 다시 잰다(한 주에 한 번)."""
+    y, known = S.Yahoo(ctx.http), st.yahoo_symbols()
+    sector_of = sectors(ctx.data_dir)
+    closes: dict[str, dict[str, list]] = {"US": {}, "KR": {}}
+
+    def fetch(s: Sym):
+        return y.closes(known.get(s.symbol) or s.symbol.replace(".", "-"), "2y")
+
+    def save(chunk: list) -> None:
+        for s, pts in chunk:
+            if pts:
+                closes[s.market][s.symbol] = pts
+
+    # 국내 종목은 전망을 받을 때 알아낸 야후 기호(.KS/.KQ)가 있는 것만
+    stat = _each(fetch, [s for s in ctx.universe if s.market == "US" or s.symbol in known], ctx.workers, save)
+    rows: list[dict] = []
+    for market, pts in closes.items():
+        series = {key: st.series(key) for key, *_ in L.FACTORS[market].values()}
+        rows += L.sensitivities(pts, L.factor_returns(series, market, today=ctx.today), sector_of,
+                                market=market, today=ctx.today)
+    asof = ctx.today.isoformat()
+    added = st.add_links([{"asof": asof, "learned_at": ctx.now, **r} for r in rows])
+    n = {m: sum(r["market"] == m and r["symbol"].startswith(L.SECTOR_MARK) for r in rows) for m in closes}
+    return Result(_healthy(stat) and all(n.values()), stat["ok"], added, {**stat, "sectors": n})
+
+
+# ── 환경판·전망판 ───────────────────────────────────────────────────────
+def job_boards(ctx: Ctx, st: FlowStore) -> Result:
+    """받아 둔 자료로 화면용 한 장을 만든다. 통신 없음."""
+    held, under = roles(ctx.data_dir)
+    board, fresh = B.build(st, today=ctx.today, now=ctx.now, held=held, undervalued=under,
+                           sector_of=sectors(ctx.data_dir), names={s.symbol: s.name for s in ctx.universe})
+    B.write(board, ctx.db.with_name(B.FILE))
+    n_env, n_rows = len(board["env"]), len(board["outlook"]["rows"])
+    return Result(n_env >= len(B.macro.BOARD) * 0.8 and n_rows > 0, n_env + n_rows, len(fresh["cuts"]),
+                  {"env": n_env, "rows": n_rows, "first": fresh["first"], "message": B.message(fresh)})
+
+
 JOBS: dict[str, Callable[[Ctx, FlowStore], Result]] = {
     "news": job_news, "symbols": job_symbols, "outlook": job_outlook, "outlook_kr": job_outlook_kr,
-    "rates": job_rates, "reports": job_reports, "history": job_history, "seed": job_seed}
-DAILY = ("symbols", "outlook", "outlook_kr", "rates", "reports", "history")
+    "rates": job_rates, "reports": job_reports, "history": job_history, "seed": job_seed,
+    "links": job_links, "boards": job_boards}
+DAILY = ("symbols", "outlook", "outlook_kr", "rates", "reports", "history", "links", "boards")
+AFTER = ("links", "boards")      # 앞 작업들이 받은 자료를 쓰므로 차례대로 마지막에
 ONCE_A_DAY = frozenset({"outlook", "outlook_kr", "history"})
 
 
@@ -407,6 +451,8 @@ def run_job(name: str, ctx: Ctx, *, force: bool = False) -> Result | None:
             if last is not None and datetime.fromtimestamp(last, _KST).date() == ctx.today:
                 log.info("[flow:%s] 오늘 이미 받음 — 건너뜀", name)
                 return None
+        if name == "links" and not force and not L.stale(st.last_ok(name), ctx.now):
+            return None
         t0 = time.time()
         try:
             res = JOBS[name](ctx, st)
@@ -425,8 +471,13 @@ def run_jobs(names: Iterable[str], ctx: Ctx, *, force: bool = False) -> dict[str
     ctx.universe                                 # 작업들이 나눠 쓰기 전에 한 번만 읽는다
     with FlowStore(ctx.db):                      # 표를 먼저 만들어 동시 생성 충돌을 피한다
         pass
-    if len(names) == 1:
-        return {names[0]: run_job(names[0], ctx, force=force)}
-    with ThreadPoolExecutor(max_workers=len(names)) as ex:
-        futs = {n: ex.submit(run_job, n, ctx, force=force) for n in names}
-        return {n: f.result() for n, f in futs.items()}
+    first = [n for n in names if n not in AFTER]
+    out: dict[str, Result | None] = {}
+    if first:
+        with ThreadPoolExecutor(max_workers=len(first)) as ex:
+            futs = {n: ex.submit(run_job, n, ctx, force=force) for n in first}
+            out = {n: f.result() for n, f in futs.items()}
+    for n in AFTER:
+        if n in names:
+            out[n] = run_job(n, ctx, force=force)
+    return out

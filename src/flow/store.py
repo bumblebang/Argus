@@ -76,6 +76,21 @@ CREATE TABLE IF NOT EXISTS symbols(
   symbol TEXT PRIMARY KEY, market TEXT, name TEXT, yahoo TEXT, updated_at REAL
 ) WITHOUT ROWID;
 
+-- 시장·금리·유가 민감도: 한 주에 한 번 새로 잰다. 업종 묶음은 symbol 이 '@금융' 모양
+CREATE TABLE IF NOT EXISTS links(
+  asof TEXT NOT NULL, market TEXT NOT NULL, symbol TEXT NOT NULL, factor TEXT NOT NULL,
+  beta REAL NOT NULL, t REAL, weeks INTEGER, members INTEGER, learned_at REAL NOT NULL,
+  PRIMARY KEY(asof, market, symbol, factor)      -- 업종 이름은 두 시장이 같다
+) WITHOUT ROWID;
+
+-- 경고가 켜지고 꺼진 때. 나중에 '그 경고가 맞았나'를 채점하는 재료
+CREATE TABLE IF NOT EXISTS marks(
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, subject TEXT NOT NULL, market TEXT,
+  event TEXT NOT NULL,           -- on(켜짐) | more(더 나빠짐·새로 보유) | off(꺼짐)
+  asof TEXT NOT NULL, learned_at REAL NOT NULL, value REAL, detail TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_marks ON marks(kind, subject, id);
+
 CREATE TABLE IF NOT EXISTS runs(
   id INTEGER PRIMARY KEY, job TEXT NOT NULL, started_at REAL NOT NULL, ended_at REAL,
   ok INTEGER, seen INTEGER, added INTEGER, detail TEXT
@@ -194,6 +209,22 @@ class FlowStore:
 
     def add_consensus(self, rows: list[dict]) -> int:
         return self._insert("consensus", rows, "INSERT OR REPLACE")
+
+    def add_links(self, rows: list[dict]) -> int:
+        return self._insert("links", rows, "INSERT OR REPLACE")
+
+    def add_mark(self, kind: str, subject: str, event: str, *, asof: str, now: float,
+                 market: str | None = None, value: float | None = None, detail: dict | None = None) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO marks(kind,subject,market,event,asof,learned_at,value,detail) VALUES(?,?,?,?,?,?,?,?)",
+                (kind, subject, market, event, asof, now, value, json.dumps(detail or {}, ensure_ascii=False)))
+
+    def active_marks(self, kind: str) -> dict[str, dict]:
+        """지금 켜져 있는 경고: 대상 → 마지막 기록."""
+        return {r["subject"]: {**dict(r), "detail": json.loads(r["detail"] or "{}")} for r in self.conn.execute(
+            "SELECT * FROM marks WHERE id IN (SELECT max(id) FROM marks WHERE kind=? GROUP BY subject)"
+            " AND event<>'off'", (kind,))}
 
     def add_targets(self, rows: list[dict]) -> int:
         return self._insert("targets", rows, "INSERT OR IGNORE")

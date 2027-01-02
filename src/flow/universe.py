@@ -56,6 +56,20 @@ def _pool(path: Path) -> list[tuple[str, str, str, str]]:
             for m in ("KR", "US") for r in d.get(m) or [] if isinstance(r, dict) and r.get("symbol")]
 
 
+def roles(data_dir: Path, db: Path | None = None) -> tuple[set[str], set[str]]:
+    """(보유 종목, 밸류가 저평가로 본 종목)."""
+    held = {s for s, _ in _held(db or data_dir / "state" / "bot.db")}
+    under = {s for s, e in _watchlist(data_dir / "value_watchlist.json").items()
+             if isinstance(e, dict) and e.get("stance") == "undervalued"}
+    return held, under
+
+
+def sectors(data_dir: Path) -> dict[str, str]:
+    """종목 → 업종(11개 표준 분류). 매매 쪽이 모아 둔 캐시를 읽기만 한다."""
+    return {s: e["sector"] for by in _watchlist(data_dir / "sector_cache.json").values() if isinstance(by, dict)
+            for s, e in by.items() if isinstance(e, dict) and e.get("sector")}
+
+
 def load_universe(data_dir: Path, db: Path | None = None) -> list[Sym]:
     """종목 목록(중복 없이). ETF 는 이익 전망도 회사 뉴스도 없어 뺀다."""
     rows: dict[str, dict] = {}

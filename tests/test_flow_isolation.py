@@ -34,6 +34,13 @@ def test_trading_code_never_reads_the_flow_store():
     assert bad == []
 
 
+def test_board_file_is_read_by_the_dashboard_only():
+    """화면용 파일이 뇌·밸류 입력으로 새어 들어가지 않는다."""
+    users = {p.relative_to(ROOT).as_posix() for base in ("src", "scripts") for p in (ROOT / base).rglob("*.py")
+             if "flow_board" in p.read_text(encoding="utf-8")}
+    assert users == {"src/flow/board.py", "src/dashboard_map.py", "scripts/dashboard.py"}
+
+
 def test_alert_check_touches_only_health():
     text = (ROOT / "scripts" / "alert_check.py").read_text(encoding="utf-8")
     assert re.findall(r"src\.flow[\w.]*", text) == ["src.flow.health"]
