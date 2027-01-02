@@ -4,10 +4,10 @@ from __future__ import annotations
 import json
 from datetime import date, timedelta
 
-import src.datasources.earnings as em
-import src.engine.disclosure as dmod
 import pytest
 
+import src.datasources.earnings as em
+import src.engine.disclosure as dmod
 from src.engine.disclosure import DisclosureWatcher
 from src.engine.store import Store
 
