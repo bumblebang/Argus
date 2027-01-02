@@ -10,14 +10,14 @@ import time
 
 # Query param: token, crtfc_key(DART), api_key(FRED), …
 _SENSITIVE_QS = re.compile(
-    r"([?&](?:token|crtfc_key|api_key|access_token|client_secret|client_id|"
+    r"([?&](?:token|crtfc_key|api_key|apikey|access_token|client_secret|client_id|"
     r"refresh_token|AUTH_KEY)=)[^&\s\"']+",
     re.IGNORECASE,
 )
 
-# ECOS: /api/KeyStatisticList/{key}/json/… — 키가 path segment
+# ECOS: /api/KeyStatisticList/{key}/json/… · /api/StatisticSearch/{key}/… — 키가 path segment
 _ECOS_PATH_KEY = re.compile(
-    r"(https?://ecos\.bok\.or\.kr/api/KeyStatisticList/)[^/\s\"'?&]+",
+    r"(https?://ecos\.bok\.or\.kr/api/(?:KeyStatisticList|StatisticSearch)/)[^/\s\"'?&]+",
     re.IGNORECASE,
 )
 
@@ -30,7 +30,7 @@ _HEADERish = re.compile(
 _ENV_KEY_NAMES = (
     "TOSS_CLIENT_SECRET", "TOSS_CLIENT_ID", "DART_API_KEY", "FRED_API_KEY",
     "ECOS_API_KEY", "FINNHUB_API_KEY", "KRX_API_KEY", "KRX_PASS", "KRX_USER",
-    "ANTHROPIC_API_KEY", "NTFY_TOPIC",
+    "ANTHROPIC_API_KEY", "NTFY_TOPIC", "ALPHAVANTAGE_API_KEY",
 )
 
 _ENV_CACHE: tuple[tuple[str, ...], float] = ((), 0.0)

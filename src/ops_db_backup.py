@@ -43,13 +43,15 @@ def integrity(db: Path) -> str:
 
 
 def run_backup(db: Path, dest_dir: Path, *, keep: int = DEFAULT_KEEP,
-               now: float | None = None) -> dict:
-    """온라인 백업 1회. 무결성 실패면 그 파일을 지우고 ok=False (보존분은 건드리지 않음)."""
+               now: float | None = None, prefix: str = "bot") -> dict:
+    """온라인 백업 1회. 무결성 실패면 그 파일을 지우고 ok=False (보존분은 건드리지 않음).
+
+    prefix 로 다른 DB(flow)도 같은 폴더에 따로 보존한다. 신선도 점검은 bot 만 본다."""
     if not db.is_file():
         raise FileNotFoundError(f"DB 없음: {db}")
     dest_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d_%H%M", time.localtime(now if now is not None else time.time()))
-    dest = dest_dir / f"bot_{stamp}.db"
+    dest = dest_dir / f"{prefix}_{stamp}.db"
     tmp = dest.with_suffix(".db.part")
     tmp.unlink(missing_ok=True)
     src = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30)
@@ -65,22 +67,22 @@ def run_backup(db: Path, dest_dir: Path, *, keep: int = DEFAULT_KEEP,
     if ok != "ok":
         tmp.unlink(missing_ok=True)
         return {"ok": False, "dest": None, "integrity": ok, "removed": []}
-    tmp.replace(dest)                      # 완성본만 bot_*.db 이름을 갖는다(신선도 점검 오판 방지)
-    removed = prune(dest_dir, keep)
+    tmp.replace(dest)                      # 완성본만 <prefix>_*.db 이름을 갖는다(신선도 점검 오판 방지)
+    removed = prune(dest_dir, keep, prefix=prefix)
     return {"ok": True, "dest": str(dest), "bytes": dest.stat().st_size,
             "integrity": ok, "removed": removed}
 
 
-def prune(dest_dir: Path, keep: int) -> list[str]:
+def prune(dest_dir: Path, keep: int, *, prefix: str = "bot") -> list[str]:
     if keep <= 0:
         return []
-    olds = sorted(dest_dir.glob(PATTERN))   # 이름이 시각순(bot_YYYYmmdd_HHMM)
+    olds = sorted(dest_dir.glob(f"{prefix}_*.db"))   # 이름이 시각순(bot_YYYYmmdd_HHMM)
     removed = [p.name for p in olds[:-keep]]
     for name in removed:
         (dest_dir / name).unlink(missing_ok=True)
     # 예전 백업(0-A 임시 도구)이 남긴 부속 파일·중단된 .part 잔재 정리 — 본 파일이 없는 것만
-    for side in [*dest_dir.glob("bot_*.db-shm"), *dest_dir.glob("bot_*.db-wal"),
-                 *dest_dir.glob("bot_*.db.part*")]:
+    for side in [*dest_dir.glob(f"{prefix}_*.db-shm"), *dest_dir.glob(f"{prefix}_*.db-wal"),
+                 *dest_dir.glob(f"{prefix}_*.db.part*")]:
         base = dest_dir / side.name.split(".db", 1)[0]
         if side.name.endswith((".part-shm", ".part-wal", ".part")) or not base.with_suffix(".db").is_file():
             side.unlink(missing_ok=True)

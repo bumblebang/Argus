@@ -1,0 +1,252 @@
+"""data/state/flow.db — 투자 지도의 원자료 저장소.
+
+규칙
+- 날짜를 두 개 적는다: 사건이 일어난 때(event_*·date)와 봇이 안 때(learned_at). "그날 봇이
+  무엇을 알고 있었나"를 나중에 그대로 되살리기 위해서다.
+- 지우거나 덮어쓰지 않는다. 같은 사실은 한 번만 남고, 고쳐진 숫자는 새 줄로 쌓인다.
+- bot.db 와 파일을 나눠 매매 기록에 부담을 주지 않는다.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sqlite3
+import time
+from pathlib import Path
+from typing import Iterable
+
+from .. import paths
+from ..news_time import FUTURE_SLACK_SEC, news_date, parse_news_ts
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS facts(
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL,            -- news | disclosure | report | central_bank
+  source TEXT NOT NULL,
+  symbol TEXT, market TEXT,
+  title TEXT NOT NULL, summary TEXT, url TEXT,
+  event_ts REAL NOT NULL, event_date TEXT NOT NULL,
+  learned_at REAL NOT NULL,
+  backfill INTEGER NOT NULL DEFAULT 0,   -- 1 = 나중에 한꺼번에 넣은 과거분(채점에 쓰지 않는다)
+  important INTEGER NOT NULL DEFAULT 0,  -- 1 = 증자·합병·실적 같은 중요 공시
+  dup_of INTEGER,                        -- 같은 제목이 먼저 들어온 사건
+  extra TEXT,
+  ukey TEXT NOT NULL UNIQUE
+);
+CREATE INDEX IF NOT EXISTS ix_facts_date ON facts(event_date);
+CREATE INDEX IF NOT EXISTS ix_facts_symbol ON facts(symbol, event_date);
+CREATE INDEX IF NOT EXISTS ix_facts_source ON facts(source, event_ts);
+CREATE INDEX IF NOT EXISTS ix_facts_title ON facts(title);
+
+-- 이익 전망: 하루 한 장. 회계연도 끝(fiscal_end)으로 구분해 해가 바뀌어도 같은 해끼리 비교된다.
+CREATE TABLE IF NOT EXISTS estimates(
+  asof TEXT NOT NULL, symbol TEXT NOT NULL, source TEXT NOT NULL,
+  horizon TEXT NOT NULL,         -- Y(연간) | Q(분기)
+  fiscal_end TEXT NOT NULL,
+  market TEXT, rel TEXT,         -- rel: 0y, +1y, 0q, +1q
+  eps REAL, eps_7d REAL, eps_30d REAL, eps_60d REAL, eps_90d REAL,
+  analysts INTEGER, up_7d INTEGER, up_30d INTEGER, down_7d INTEGER, down_30d INTEGER,
+  revenue REAL, currency TEXT, learned_at REAL NOT NULL,
+  PRIMARY KEY(asof, symbol, source, horizon, fiscal_end)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ix_est_symbol ON estimates(symbol, horizon, fiscal_end, asof);
+
+CREATE TABLE IF NOT EXISTS consensus(
+  asof TEXT NOT NULL, symbol TEXT NOT NULL, source TEXT NOT NULL,
+  market TEXT, target_mean REAL, target_median REAL, target_high REAL, target_low REAL,
+  target_n INTEGER, rating REAL, price REAL, learned_at REAL NOT NULL,
+  PRIMARY KEY(asof, symbol, source)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS targets(
+  symbol TEXT NOT NULL, source TEXT NOT NULL, firm TEXT NOT NULL, date TEXT NOT NULL,
+  market TEXT, prior REAL, current REAL NOT NULL, grade TEXT, action TEXT,
+  learned_at REAL NOT NULL, backfill INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(symbol, source, firm, date, current)
+) WITHOUT ROWID;
+
+-- 금리·신용·환율. 나중에 수정된 값은 새 줄로 남긴다(가장 늦게 안 값이 지금 값).
+CREATE TABLE IF NOT EXISTS series(
+  name TEXT NOT NULL, date TEXT NOT NULL, learned_at REAL NOT NULL, value REAL NOT NULL,
+  PRIMARY KEY(name, date, learned_at)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS symbols(
+  symbol TEXT PRIMARY KEY, market TEXT, name TEXT, yahoo TEXT, updated_at REAL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS runs(
+  id INTEGER PRIMARY KEY, job TEXT NOT NULL, started_at REAL NOT NULL, ended_at REAL,
+  ok INTEGER, seen INTEGER, added INTEGER, detail TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_runs_job ON runs(job, started_at);
+"""
+
+_SPACE = re.compile(r"\s+")
+SUMMARY_MAX = 300
+DUP_WINDOW_DAYS = 3
+BACKFILL_DAYS = 7                # 이보다 오래된 사건을 이제 알았으면 과거분으로 표시
+
+
+def db_path(root: Path | None = None) -> Path:
+    return (root or paths.data_root()) / "data" / "state" / "flow.db"
+
+
+def clean(text: object, limit: int | None = None) -> str:
+    s = _SPACE.sub(" ", str(text or "")).strip()
+    return s if limit is None or len(s) <= limit else s[:limit - 1].rstrip() + "…"
+
+
+def _ukey(kind: str, symbol: str | None, url: str, title: str, event_date: str) -> str:
+    """주소가 있으면 주소로, 없으면 제목+날짜로 같은 사실을 알아본다."""
+    what = url or f"{title}|{event_date}"
+    return hashlib.sha1(f"{kind}|{symbol or ''}|{what}".encode("utf-8")).hexdigest()
+
+
+class FlowStore:
+    def __init__(self, path: Path | None = None, *, readonly: bool = False):
+        self.path = Path(path) if path else db_path()
+        if readonly:
+            self.conn = sqlite3.connect(f"file:{self.path.as_posix()}?mode=ro", uri=True, timeout=30)
+        else:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.conn = sqlite3.connect(self.path, timeout=60)
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA synchronous=NORMAL")
+            self.conn.executescript(SCHEMA)
+        self.conn.row_factory = sqlite3.Row
+
+    def close(self) -> None:
+        self.conn.close()
+
+    def __enter__(self) -> "FlowStore":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    # ── 사건 ────────────────────────────────────────────────────────────
+    def add_facts(self, items: Iterable[dict], *, now: float | None = None,
+                  backfill: bool = False) -> dict:
+        """뉴스 모양 dict 를 사건으로 저장. 날짜를 못 읽거나 미래인 것은 넣지 않는다.
+
+        필요한 키: source·title·published. 선택: kind·symbol·market·summary·url·important·extra·
+        learned_at(이미 알고 있던 시각이 기록된 경우).
+        """
+        ts_now = time.time() if now is None else float(now)
+        out = {"seen": 0, "added": 0, "undated": 0}
+        with self.conn:
+            for it in items:
+                title = clean(it.get("title"), 400)
+                if not title:
+                    continue
+                out["seen"] += 1
+                ts, day = parse_news_ts(it), news_date(it)
+                if ts is None or day is None or ts - ts_now > FUTURE_SLACK_SEC:
+                    out["undated"] += 1
+                    continue
+                kind, symbol = it.get("kind") or "news", it.get("symbol") or None
+                url, d = str(it.get("url") or "").strip(), day.isoformat()
+                ukey = _ukey(kind, symbol, url, title, d)
+                if self.conn.execute("SELECT 1 FROM facts WHERE ukey=?", (ukey,)).fetchone():
+                    continue
+                dup = self.conn.execute(
+                    "SELECT id FROM facts WHERE title=? AND kind=? AND symbol IS ? AND dup_of IS NULL"
+                    " AND abs(event_ts-?)<=? ORDER BY id LIMIT 1",
+                    (title, kind, symbol, ts, DUP_WINDOW_DAYS * 86400)).fetchone()
+                # 정기 공시는 제목이 같아도 접수번호(주소)가 다르면 서로 다른 사실이다
+                dup_of = dup["id"] if dup and kind != "disclosure" else None
+                extra = it.get("extra")
+                learned = float(it.get("learned_at") or ts_now)
+                # 다른 작업이 같은 기사를 막 넣었을 수 있다 → 충돌은 조용히 넘긴다
+                cur = self.conn.execute(
+                    "INSERT OR IGNORE INTO facts(kind,source,symbol,market,title,summary,url,event_ts,event_date,"
+                    "learned_at,backfill,important,dup_of,extra,ukey) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (kind, it.get("source") or "?", symbol, it.get("market"), title,
+                     clean(it.get("summary"), SUMMARY_MAX) or None, url or None, ts, d,
+                     learned, int(backfill or learned - ts > BACKFILL_DAYS * 86400),
+                     int(bool(it.get("important"))),
+                     dup_of, json.dumps(extra, ensure_ascii=False) if extra else None, ukey))
+                out["added"] += cur.rowcount
+        return out
+
+    def known_urls(self, kind: str, since_date: str) -> set[str]:
+        return {r["url"] for r in self.conn.execute(
+            "SELECT url FROM facts WHERE kind=? AND event_date>=? AND url IS NOT NULL",
+            (kind, since_date))}
+
+    # ── 숫자 ────────────────────────────────────────────────────────────
+    def _insert(self, table: str, rows: list[dict], verb: str) -> int:
+        if not rows:
+            return 0
+        cols = list(rows[0])
+        before = self.conn.total_changes
+        with self.conn:
+            self.conn.executemany(
+                f"{verb} INTO {table}({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
+                [tuple(r.get(c) for c in cols) for r in rows])
+        return self.conn.total_changes - before
+
+    def add_estimates(self, rows: list[dict]) -> int:
+        """같은 날 다시 받으면 그날 줄을 새 값으로 바꾼다(하루 한 장)."""
+        return self._insert("estimates", rows, "INSERT OR REPLACE")
+
+    def add_consensus(self, rows: list[dict]) -> int:
+        return self._insert("consensus", rows, "INSERT OR REPLACE")
+
+    def add_targets(self, rows: list[dict]) -> int:
+        return self._insert("targets", rows, "INSERT OR IGNORE")
+
+    def add_series(self, name: str, points: Iterable[tuple[str, float]], *,
+                   now: float | None = None) -> int:
+        """새 날짜이거나 값이 고쳐진 것만 추가한다."""
+        ts_now = time.time() if now is None else float(now)
+        pts = list(points)
+        if not pts:
+            return 0
+        have = self.series(name, since=min(d for d, _ in pts))
+        rows = [(name, d, ts_now, float(v)) for d, v in pts if have.get(d) != float(v)]
+        with self.conn:
+            self.conn.executemany("INSERT OR REPLACE INTO series VALUES(?,?,?,?)", rows)
+        return len(rows)
+
+    def series(self, name: str, *, since: str = "", known_at: float | None = None) -> dict[str, float]:
+        """날짜 → 값. known_at 을 주면 그 시각에 알고 있던 값으로 돌려준다."""
+        q = "SELECT date, value FROM series WHERE name=? AND date>=?"
+        args: list = [name, since]
+        if known_at is not None:
+            q += " AND learned_at<=?"
+            args.append(float(known_at))
+        return {r["date"]: r["value"] for r in
+                self.conn.execute(q + " ORDER BY date, learned_at", args)}
+
+    def last_series_date(self, name: str) -> str | None:
+        return self.conn.execute("SELECT max(date) FROM series WHERE name=?", (name,)).fetchone()[0]
+
+    # ── 종목·실행 기록 ──────────────────────────────────────────────────
+    def yahoo_symbols(self) -> dict[str, str]:
+        return {r["symbol"]: r["yahoo"] for r in
+                self.conn.execute("SELECT symbol, yahoo FROM symbols WHERE yahoo IS NOT NULL")}
+
+    def upsert_symbols(self, rows: Iterable[dict], *, now: float | None = None) -> None:
+        ts_now = time.time() if now is None else float(now)
+        with self.conn:
+            self.conn.executemany(
+                "INSERT INTO symbols(symbol,market,name,yahoo,updated_at) VALUES(?,?,?,?,?)"
+                " ON CONFLICT(symbol) DO UPDATE SET market=excluded.market,"
+                " name=coalesce(excluded.name,name), yahoo=coalesce(excluded.yahoo,yahoo),"
+                " updated_at=excluded.updated_at",
+                [(r["symbol"], r.get("market"), r.get("name"), r.get("yahoo"), ts_now) for r in rows])
+
+    def log_run(self, job: str, started_at: float, *, ok: bool, seen: int = 0, added: int = 0,
+                detail: dict | None = None, ended_at: float | None = None) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO runs(job,started_at,ended_at,ok,seen,added,detail) VALUES(?,?,?,?,?,?,?)",
+                (job, started_at, time.time() if ended_at is None else ended_at, int(ok), seen, added,
+                 json.dumps(detail or {}, ensure_ascii=False)))
+
+    def last_ok(self, job: str) -> float | None:
+        return self.conn.execute("SELECT max(started_at) FROM runs WHERE job=? AND ok=1",
+                                 (job,)).fetchone()[0]
