@@ -151,6 +151,12 @@ db_backup:
   keep: 14                   # 최신 N개 보존
   max_age_hours: 36          # alert-check: 최신 백업이 이보다 오래되면 경보
 
+# 투자 지도 수집(`argus flow-collect`) — 뉴스·공시·보고서·이익 전망·목표가·금리를 data/state/flow.db 에 쌓는다.
+# AI 호출 없음. 뇌·밸류·주문은 이 자료를 읽지 않는다. 끄면 수집과 관련 경보가 모두 멈춘다.
+flow:
+  enabled: false
+  # news_feeds: {이름: RSS 주소}   # 비우면 src/flow/sources.py 기본 목록
+
 risk:
   # 배정 자본 — 손실예산(SoD) 폴백. 라이브는 capital_sync 가 재대사마다 equity 로 맞춤.
   # paper.cash 와 같은 시장·같은 금액(시드 정합). 런타임 여유현금 ≠ capital 은 정상.

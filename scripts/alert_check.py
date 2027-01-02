@@ -16,6 +16,7 @@
        시간 창이 아니라 '성공 기록'으로만 풀린다(재기동·휴장으로 꺼지지 않음).
   B7. 휴장일 캘린더 미갱신 — 올해(12월에는 다음 해까지) 날짜가 비어 있음
   B6. bot.db 백업 낡음/없음 — config db_backup.dir 최신 bot_*.db 가 max_age_hours(36) 초과
+  B9. 투자 지도 수집 — 끊김·새 기사 없음·멈춘 지표·이익 전망 급감(config flow.enabled 일 때만)
   B8. 밸류 실행 실패 — 그날 재시도까지 모두 실패했거나 주문 단계에서 중단(다음 성공이 푼다)
   C. (레거시 폴백) DB 최근 인증 에러 — mode 파일 없을 때
 
@@ -940,6 +941,15 @@ def _news_reasons(now: float) -> list[str]:
     return stale_reasons(ms.get("news"), now)
 
 
+def _flow_reasons(now: float, cfg_raw: dict | None) -> list[str]:
+    """B9. 투자 지도(flow.db) 수집 상태. 매매와 무관한 수집이라 점검 실패는 삼킨다."""
+    try:
+        from src.flow.health import health_reasons
+        return health_reasons(cfg_raw, now)
+    except Exception:
+        return []
+
+
 def _frozen_reasons(now: float) -> list[str]:
     """며칠째 변하지 않는 시황 값·재계산이 끊긴 밸류 배수(src/frozen_inputs.py)."""
     from src.frozen_inputs import frozen_reasons, multiples_reasons, observe
@@ -1034,6 +1044,7 @@ def main() -> int:
     reasons.extend(_calendar_reasons(now))
     reasons.extend(_news_reasons(now))
     reasons.extend(_frozen_reasons(now))
+    reasons.extend(_flow_reasons(now, cfg_raw))
     if not auth_expired:
         reasons.extend(expiry_reasons)
     next_actions = actions_for(reasons, brain_mode=mode)

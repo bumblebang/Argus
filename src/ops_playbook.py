@@ -35,6 +35,9 @@ def actions_for(reasons: list[str], *, brain_mode: str = "ok") -> list[str]:
     if any("밸류 배수 낡음" in r for r in reasons):
         add("logs 의 '배수 재계산' 확인 후 argus value-scan 재실행")
 
+    if any(r.startswith("흐름 ") for r in reasons):
+        add("argus flow-collect --status 로 확인 — 매매와 무관한 수집이라 급하지 않음(logs/flow.log)")
+
     if any("인증" in r for r in reasons) or mode == "auth_needed":
         add("scripts\\claude_login.bat 로 재로그인 후 다음 사이클 대기")
 

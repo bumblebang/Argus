@@ -1,4 +1,4 @@
-"""bot.db 온라인 백업 — `argus db-backup` (작업 스케줄러 ArgusBackup 이 매일 04:10 호출).
+"""bot.db(+ 있으면 flow.db) 온라인 백업 — `argus db-backup` (작업 스케줄러 ArgusBackup 이 매일 04:10 호출).
 
   argus db-backup                       # config db_backup.dir 로 백업 + 보존 정리
   argus db-backup --dest D:\\x --keep 7  # 설정 무시하고 지정
@@ -58,7 +58,14 @@ def main(argv: list[str] | None = None) -> int:
     db = Path(args.db) if args.db else Path(P.resolve("db", configured="data/bot.db"))
     res = B.run_backup(db, cfg["dir"], keep=cfg["keep"])
     print(json.dumps(res, ensure_ascii=False))
-    return 0 if res["ok"] else 1
+    ok = bool(res["ok"])
+    # 투자 지도 원자료 — 국내 이익 전망은 지나간 날의 값을 다시 구할 수 없다. --db 지정 시에는 그 파일만.
+    flow = Path(P.data_root()) / "data" / "state" / "flow.db"
+    if not args.db and flow.is_file():
+        fres = B.run_backup(flow, cfg["dir"], keep=cfg["keep"], prefix="flow")
+        print(json.dumps(fres, ensure_ascii=False))
+        ok = ok and bool(fres["ok"])
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
