@@ -2,6 +2,7 @@
 
   argus flow-collect news              # 언론·중앙은행 피드 (ArgusFlowNews, 매시간)
   argus flow-collect daily             # 나머지 전부 (ArgusFlowDaily, 06:30·20:30)
+  argus flow-collect boards            # 받아 둔 자료로 화면(지도 탭)만 다시 만들기
   argus flow-collect rates reports     # 골라서
   argus flow-collect seed              # 9월 이후 쌓인 과거 뉴스 한 번 넣기
   argus flow-collect --status          # 마지막 수집 상태와 경보 사유
@@ -47,9 +48,26 @@ def status(db: Path, raw: dict) -> int:
     return 0
 
 
+def notify(text: str | None, pending: Path) -> bool:
+    """새 경고를 휴대폰으로 보낸다(운영 경보와 같은 ntfy 통로). 못 보내면 다음 회차에 함께 보낸다."""
+    try:
+        waiting = pending.read_text(encoding="utf-8")
+    except OSError:
+        waiting = ""
+    body = "\n\n".join(x for x in (waiting.strip(), (text or "").strip()) if x)
+    if not body:
+        return True
+    from scripts.alert_check import _push
+    if _push("Argus 투자 지도", body):
+        pending.unlink(missing_ok=True)
+        return True
+    pending.write_text(body, encoding="utf-8")
+    return False
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="투자 지도 수집")
-    ap.add_argument("jobs", nargs="*", help="news·symbols·outlook·outlook_kr·rates·reports·history·seed·daily")
+    ap.add_argument("jobs", nargs="*", help="news·symbols·outlook·outlook_kr·rates·reports·history·links·boards·seed·daily")
     ap.add_argument("--status", action="store_true", help="수집하지 않고 상태만 출력")
     ap.add_argument("--force", action="store_true", help="오늘 이미 받은 하루 한 번짜리도 다시")
     ap.add_argument("--data", default=None, help="대상 목록을 읽을 data 폴더(개발 worktree 용)")
@@ -82,6 +100,8 @@ def main(argv: list[str] | None = None) -> int:
     ctx = C.Ctx(data_dir=Path(args.data) if args.data else data_root() / "data", db=db, http=Http(),
                 feeds=(raw.get("flow") or {}).get("news_feeds"))
     res = C.run_jobs(dict.fromkeys(names), ctx, force=args.force)
+    if (b := res.get("boards")) and not args.db:
+        notify(b.detail.get("message"), db.with_name("flow_notify_pending.txt"))
     print(json.dumps({n: None if r is None else {"ok": r.ok, "seen": r.seen, "added": r.added}
                       for n, r in res.items()}, ensure_ascii=False))
     return 1 if any(r is not None and not r.ok for r in res.values()) else 0
