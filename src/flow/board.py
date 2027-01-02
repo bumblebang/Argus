@@ -9,6 +9,7 @@ import os
 from datetime import date
 from pathlib import Path
 
+from . import issues as I
 from . import links as L
 from . import macro, outlook
 from .store import FlowStore
@@ -86,8 +87,12 @@ def build(st: FlowStore, *, today: date, now: float, held: set[str], undervalued
     cuts = _cut_marks(st, rows, asof=asof, now=now)
     env_new = _env_marks(st, warns, asof=asof, now=now)
     since = {s: m["asof"] for s, m in st.active_marks("eps_cut").items()}
+    why: dict[str, str] = {}
+    for i in I.load(st, I.SYMBOL):               # 최근 소식 순 — 악재가 있으면 그것을 먼저
+        if i["subject"] not in why or i["side"] == "악재" and not why[i["subject"]].startswith("악재"):
+            why[i["subject"]] = f"{i['side']} · {i['title']}"
     for s, r in rows.items():
-        r["cut_since"] = since.get(s)
+        r["cut_since"], r["issue"] = since.get(s), why.get(s)
     order = sorted(rows.values(), key=lambda r: (not r["held"], r["chg90"] if r["chg90"] is not None else 9))
     usable = [r for r in revs.values() if r.usable]
     board = {

@@ -5,7 +5,7 @@ import sqlite3
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ALLOWED = {"scripts/flow_collect.py", "scripts/alert_check.py", "scripts/db_backup.py", "src/cli/main.py",
+ALLOWED = {"scripts/flow_collect.py", "scripts/flow_show.py", "scripts/alert_check.py", "scripts/db_backup.py", "src/cli/main.py",
            "src/ops_playbook.py", "src/ops_db_backup.py"}
 
 
@@ -39,6 +39,9 @@ def test_board_file_is_read_by_the_dashboard_only():
     users = {p.relative_to(ROOT).as_posix() for base in ("src", "scripts") for p in (ROOT / base).rglob("*.py")
              if "flow_board" in p.read_text(encoding="utf-8")}
     assert users == {"src/flow/board.py", "src/dashboard_map.py", "scripts/dashboard.py"}
+    users = {p.relative_to(ROOT).as_posix() for base in ("src", "scripts") for p in (ROOT / base).rglob("*.py")
+             if "flow_story" in p.read_text(encoding="utf-8")}
+    assert users == {"src/flow/story.py", "src/dashboard_flow.py", "scripts/dashboard.py"}
 
 
 def test_alert_check_touches_only_health():
@@ -46,10 +49,16 @@ def test_alert_check_touches_only_health():
     assert re.findall(r"src\.flow[\w.]*", text) == ["src.flow.health"]
 
 
-def test_collector_does_not_call_ai_or_orders():
+def test_flow_never_orders_and_calls_ai_in_one_place():
     for p in (ROOT / "src" / "flow").glob("*.py"):
         text = p.read_text(encoding="utf-8")
-        assert not re.search(r"agents|toss_client|broker\b.*import|import.*\bbroker\b|anthropic", text), p.name
+        assert not re.search(r"toss_client|broker\b.*import|import.*\bbroker\b|anthropic", text), p.name
+        if p.name != "llm.py":
+            assert "agents" not in text, p.name
+    text = (ROOT / "src" / "flow" / "llm.py").read_text(encoding="utf-8")
+    assert re.findall(r"from \.\.agents\S* import .*", text) == ["from ..agents.llm import ClaudeCLIClient"]
+    # 뇌의 상태는 읽기만 한다 — 쟁점 쓰기가 실패해도 뇌가 멈춘 것으로 기록되지 않는다
+    assert re.findall(r"brain_mode import (\w+)", text) == ["load_mode"]
 
 
 def test_backup_keeps_flow_db_separately(tmp_path):
