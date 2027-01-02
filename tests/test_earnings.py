@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from datetime import date, timedelta
 
+import pytest
+
 import src.datasources.earnings as em
 import src.engine.disclosure as dmod
 from src.engine.disclosure import DisclosureWatcher
@@ -71,6 +73,36 @@ class TestFetchKrEarnings:
         assert c["net_income"] is None              # "-" → 결측
         assert out["analyst"] == {"recomm_mean": 4.04, "target_price": 513958.0}
         assert out["surprise_history"] == []
+
+    def test_직전_분기_실적을_대조용으로_함께_담는다(self, monkeypatch):
+        calls = []
+
+        def fake_get(url, *a, **k):
+            calls.append(url)
+            return _Resp(_quarter() if "finance/quarter" in url else _integration(None))
+        monkeypatch.setattr(em.requests, "get", fake_get)
+        out = em.fetch_kr_earnings("005930")
+        assert out["basis"] == {"prev_quarter": {"period": "202606", "revenue": 938374.0,
+                                                 "op_profit": None, "net_income": None}}
+        assert not any("annual" in u for u in calls)         # 4분기 예상치일 때만 부른다
+        assert "basis" in out and "basis" not in em.with_fresh_dday(out)   # LLM 입력에는 안 간다
+
+    @pytest.mark.parametrize("annual_ok", [True, False])
+    def test_4분기_예상치면_전년_실적도_담는다(self, monkeypatch, annual_ok):
+        def table(keys, cons):
+            return {"financeInfo": {
+                "trTitleList": [{"isConsensus": "Y" if k == cons else "N", "key": k} for k in keys],
+                "rowList": [{"title": "매출액", "columns": {k: {"value": "1,000"} for k in keys}}]}}
+
+        def fake_get(url, *a, **k):
+            if "finance/annual" in url:
+                return _Resp(table(["202512", "202612"], "202612"), ok=annual_ok)
+            return _Resp(table(["202609", "202612"], "202612") if "finance/quarter" in url
+                         else _integration(None))
+        monkeypatch.setattr(em.requests, "get", fake_get)
+        b = em.fetch_kr_earnings("005930")["basis"]
+        assert b["prev_quarter"]["period"] == "202609"       # 연간 조회가 실패해도 남는다
+        assert (b.get("last_year") or {}).get("period") == ("202512" if annual_ok else None)
 
     def test_일정_null이어도_dict_반환(self, monkeypatch):
         _naver_router(monkeypatch, _integration(None), _quarter())

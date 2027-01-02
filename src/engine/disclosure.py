@@ -76,7 +76,9 @@ class DisclosureWatcher:
     universe_fn() -> KR 유니버스 심볼 집합(동적 유니버스 반영 위해 콜러블)
     on_wake(reason, payloads) — BrainWorker.wake 호환(논블로킹)
     earnings_fn(symbol) -> 실적 캘린더 표준형|None (선택). 실적 공시 각성 시 컨센서스 첨부용.
-    actuals_fn(rcept_no) -> 잠정실적 실제 수치 dict|None (선택). DART document.xml 파서.
+    actuals_fn(rcept_no) -> 공시 원문 표준형(kr_earnings.read_form + parse_ok)|None (선택).
+    nine_months_fn(symbol, year, scope) -> 1~3분기 누적(억원)|None (선택). 연간 공시에서
+        4분기를 계산할 때만 부른다.
     imminent_fn() -> bool (선택). 발표 임박(D-1) 종목이 있으면 장외에도 촘촘히 본다.
     """
 
@@ -87,6 +89,7 @@ class DisclosureWatcher:
                  after_close_hours: float = 2.0,
                  earnings_fn: Callable[[str], dict | None] | None = None,
                  actuals_fn: Callable[[str], dict | None] | None = None,
+                 nine_months_fn: Callable[[str, int, str], dict | None] | None = None,
                  imminent_fn: Callable[[], bool] | None = None,
                  imminent_after_close_hours: float = 4.0,
                  trading_sessions: dict[str, tuple[str, ...]] | None = None,
@@ -101,6 +104,7 @@ class DisclosureWatcher:
         self.after_close_hours = float(after_close_hours)
         self.earnings_fn = earnings_fn
         self.actuals_fn = actuals_fn
+        self.nine_months_fn = nine_months_fn
         self.imminent_fn = imminent_fn
         self.imminent_after_close_hours = float(imminent_after_close_hours)
         self.trading_sessions = trading_sessions
@@ -172,13 +176,13 @@ class DisclosureWatcher:
                        "rcept_dt": f.get("rcept_dt"), "market": "KR"}
             # 실적 공시면 컨센서스(+가능하면 DART 실제 수치)를 붙여 뇌가 각성하는 즉시
             # '발표 vs 기대'를 비교하게 한다. 조회 실패는 삼킨다 — 컨센서스/actuals 가
-            # 없어도 각성 자체는 그대로 나가야 한다.
+            # 없어도 각성 자체는 그대로 나가야 한다. 자회사 실적에는 모회사 컨센서스를 안 붙인다.
             if is_earnings_actuals_report(f.get("report_nm")):
-                consensus = self._consensus_for(sym)
-                if consensus:
-                    payload["consensus"] = consensus
+                expect = self._expectations_for(sym)
+                if expect.get("consensus") and "자회사" not in f["report_nm"]:
+                    payload["consensus"] = expect["consensus"]
                 self._fetch_and_attach_actuals(
-                    f, payload, consensus, held, universe, delayed=False)
+                    f, payload, expect, held, universe, delayed=False)
             if sym in held:                       # 1) 내 포지션 → 즉시 각성
                 self.store.log_event("disclosure", sym, payload | {"route": "wake"})
                 wake_payloads.append(payload | {"symbol": sym})
@@ -197,20 +201,22 @@ class DisclosureWatcher:
             self._seen = set(sorted(self._seen)[10000:])
         return res
 
-    def _consensus_for(self, sym: str) -> dict | None:
+    def _expectations_for(self, sym: str) -> dict:
+        """{consensus: 예상치, basis: 같은 출처의 직전 기간 실적}. 없으면 {}."""
         if not self.earnings_fn:
-            return None
+            return {}
         try:
             e = self.earnings_fn(sym) or {}
-            return e.get("consensus")
+            return {k: e[k] for k in ("consensus", "basis") if e.get(k)}
         except Exception as ex:
             log.warning("[%s] 컨센서스 첨부 실패(무시): %s", sym, ex)
-            return None
+            return {}
 
     def _fetch_and_attach_actuals(self, f: dict, payload: dict | None,
-                                  consensus: dict | None, held: set[str],
+                                  expect: dict, held: set[str],
                                   universe: set[str], *, delayed: bool) -> dict | None:
-        """잠정실적 수치를 붙여 earnings_result 를 남긴다. 성공이면 actuals.
+        """실적 수치를 붙이고, 그 회사의 분기 실적이면 earnings_result 를 남긴다.
+        원문을 읽었으면 비교 결과(kr_earnings.compare)를 돌려준다.
 
         실패가 재시도 가능하면 큐에 넣고 None. delayed=True 는 재시도/회수 경로 —
         이미 남긴 disclosure 행은 고치지 않고, 보유 종목이면 수치 확보 시점에 각성한다.
@@ -225,15 +231,20 @@ class DisclosureWatcher:
             log.warning("[%s] 실적 수치 첨부 실패(무시): %s", sym, ex)
             actuals = {"parse_ok": False, "retryable": True}
         if actuals.get("parse_ok"):
-            self._commit_actuals(f, payload, actuals, consensus, held, universe,
-                                 delayed=delayed)
-            return actuals
-        if actuals.get("retryable") and rcept:
+            return self._commit_actuals(f, payload, actuals, expect, held, universe,
+                                        delayed=delayed)
+        if not actuals.get("retryable"):
+            # 금액이 빈 월별 공시이거나 모르는 서식 — 분기 예상치를 나란히 두지 않는다.
+            if payload is not None:
+                payload.pop("consensus", None)
+            log.info("[%s] 실적 금액 없음 %s", sym, f.get("report_nm"))
+            return None
+        if rcept:
             prev = self._pending_actuals.get(rcept) or {}
             self._pending_actuals[rcept] = {
                 "filing": {k: f.get(k) for k in
                            ("rcept_no", "stock_code", "corp_name", "report_nm", "rcept_dt")},
-                "consensus": consensus if consensus is not None else prev.get("consensus"),
+                "expect": expect or prev.get("expect") or {},
                 "first_ts": prev.get("first_ts", self._now()),
                 "last_try": self._now(),
                 "tries": int(prev.get("tries") or 0) + 1,
@@ -242,32 +253,42 @@ class DisclosureWatcher:
         return None
 
     def _commit_actuals(self, f: dict, payload: dict | None, actuals: dict,
-                        consensus: dict | None, held: set[str], universe: set[str],
-                        *, delayed: bool) -> None:
-        from ..datasources.dart import surprise_vs_consensus
-        surprises = surprise_vs_consensus(actuals, consensus)
-        if payload is not None:
-            payload["actuals"] = actuals
-            if surprises:
-                payload["surprise_pct"] = surprises
+                        expect: dict, held: set[str], universe: set[str],
+                        *, delayed: bool) -> dict:
+        from ..datasources.kr_earnings import METRICS, compare
         sym = f.get("stock_code")
+        nine = self.nine_months_fn
+        res = compare(actuals, expect.get("consensus"), expect.get("basis"),
+                      (lambda year, scope: nine(sym, year, scope)) if nine else None)
+        facts = {**{k: res[k] for k in METRICS}, "unit": "억원", "scope": res["scope"],
+                 "period": res["period"], "parse_ok": True}
+        if payload is not None:
+            payload["actuals"] = facts
+            payload.pop("consensus", None)        # 같은 기준으로 확인된 항목만 다시 붙인다
+            if res["surprises"]:
+                payload["consensus"] = {"period": res["period"], "unit": "억원",
+                                        **res["estimates"]}
+                payload["surprise_pct"] = res["surprises"]
+            if res["note"]:
+                payload["note"] = res["note"]
+        if not res["is_result"]:
+            log.info("[%s] 분기 실적 아님 — 공시로만 전달: %s", sym, res["note"])
+            return res
         er = {
             "market": "KR", "symbol": sym,
             "date": f.get("rcept_dt"),
             "rcept_no": f.get("rcept_no"),
-            "revenue_actual": actuals.get("revenue"),
-            "op_profit_actual": actuals.get("op_profit"),
-            "net_income_actual": actuals.get("net_income"),
-            "unit": actuals.get("unit"),
-            "scope": actuals.get("scope"),
+            **{f"{k}_actual": res[k] for k in METRICS},
+            **{f"{k}_estimate": v for k, v in res["estimates"].items()},
+            "unit": "억원",
+            "scope": res["scope"],
+            "period": res["period"],
             "parse_ok": True,
-            **surprises,
+            **res["surprises"],
             "detected_at": self._now(),
         }
-        if consensus:
-            er["revenue_estimate"] = consensus.get("revenue")
-            er["op_profit_estimate"] = consensus.get("op_profit")
-            er["net_income_estimate"] = consensus.get("net_income")
+        if res["note"]:
+            er["note"] = res["note"]
         route = "wake" if sym in held else (
             "queue" if (sym in universe or delayed) else None)
         if route:
@@ -279,6 +300,7 @@ class DisclosureWatcher:
                 log.info("잠정실적 수치 확보(%s) %s rcept=%s",
                          "재시도" if extra.get("recovered") else "회수",
                          sym, f.get("rcept_no"))
+        return res
 
     def _retry_pending_actuals(self, res: dict, wake_payloads: list[dict],
                                *, force: bool) -> None:
@@ -300,19 +322,23 @@ class DisclosureWatcher:
                 continue
             f = dict(item.get("filing") or {})
             f.setdefault("rcept_no", rcept)
-            consensus = item.get("consensus")
-            actuals = self._fetch_and_attach_actuals(
-                f, None, consensus, held, universe, delayed=True)
-            if actuals:
+            done = self._fetch_and_attach_actuals(
+                f, None, item.get("expect") or {}, held, universe, delayed=True)
+            if done:
                 self._pending_actuals.pop(rcept, None)
                 sym = f.get("stock_code")
-                if sym in held:
+                # 자회사·월별 실적은 첫 공시 때 이미 깨웠다 — 수치만으로 다시 깨우지 않는다.
+                if sym in held and done["is_result"]:
                     payload = {
                         "rcept_no": rcept, "report_nm": f.get("report_nm"),
                         "corp_name": f.get("corp_name"),
                         "keyword": is_material(f.get("report_nm")) or "잠정실적",
                         "rcept_dt": f.get("rcept_dt"), "recovered": True,
-                        "symbol": sym, "actuals": actuals, "market": "KR",
+                        "symbol": sym, "market": "KR",
+                        "actuals": {k: done[k] for k in ("revenue", "op_profit", "net_income",
+                                                         "scope", "period")} | {"unit": "억원"},
+                        **({"surprise_pct": done["surprises"]} if done["surprises"] else {}),
+                        **({"note": done["note"]} if done["note"] else {}),
                     }
                     wake_payloads.append(payload)
                     res["woke"].append(sym)
@@ -361,7 +387,8 @@ class DisclosureWatcher:
                     "report_nm": p.get("report_nm"),
                     "rcept_dt": p.get("rcept_dt"),
                 },
-                "consensus": p.get("consensus"),
+                "expect": self._expectations_for(row["symbol"])
+                          | ({"consensus": p["consensus"]} if p.get("consensus") else {}),
                 "first_ts": first_ts,
                 "last_try": 0.0,
                 "tries": 0,
