@@ -2,10 +2,20 @@
 from __future__ import annotations
 
 import json
-from datetime import date, timedelta
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
-from src.focus import (MACRO_DDAY_MAX, MACRO_DDAY_MIN, attach_macro_tags,
-                       build_focus, macro_tags_for_sector)
+import pytest
+
+from src.focus import attach_macro_tags, build_focus, macro_tags_for_sector
+
+KST = ZoneInfo("Asia/Seoul")
+
+
+def _macro(eid, label, day, now):
+    out = build_focus({}, macro_events=[{"id": eid, "label": label, "date": day}],
+                      now=datetime.fromisoformat(now).replace(tzinfo=KST))
+    return (out["lenses"] or [None])[0], out["summary"]
 
 
 def test_build_focus_empty_without_signals():
@@ -15,43 +25,41 @@ def test_build_focus_empty_without_signals():
     assert "asof" in out
 
 
-def test_macro_lens_in_window():
-    today = date(2026, 8, 2)
-    events = [
-        {"id": "fomc", "label": "FOMC", "date": "2026-08-03", "market": "US"},  # D+1
-        {"id": "bok_mpc", "label": "금통위", "date": "2026-07-20", "market": "KR"},  # 밖
-    ]
-    out = build_focus({}, macro_events=events, today=today)
-    ids = [ln["id"] for ln in out["lenses"]]
-    assert "fomc" in ids
-    assert "bok_mpc" not in ids
-    fomc = next(ln for ln in out["lenses"] if ln["id"] == "fomc")
-    assert fomc["dday"] == 1
-    assert fomc["priority"] == "high"
-    assert "macro" in fomc["read"]
-    assert "FOMC" in out["summary"]
+# 실제로 거꾸로 읽었던 시점들(2026-09~12). 부호 대신 문장과 status 로 준다.
+@pytest.mark.parametrize("eid,label,day,now,status,say", [
+    ("fomc", "FOMC", "2026-09-16", "2026-09-15T10:03", "upcoming", "2일 뒤 9월 17일(목) 03:00"),
+    ("fomc", "FOMC", "2026-12-09", "2026-12-08T10:01", "upcoming", "2일 뒤 12월 10일(목) 04:00"),
+    ("fomc", "FOMC", "2026-12-09", "2026-12-10T03:59", "upcoming", "오늘 12월 10일(목) 04:00"),
+    ("fomc", "FOMC", "2026-12-09", "2026-12-10T04:00", "released", "오늘 12월 10일(목) 04:00"),
+    ("fomc", "FOMC", "2026-12-09", "2026-12-10T23:31", "released", "앞둔 일정이 아니다"),
+    ("bok_mpc", "금통위", "2026-11-26", "2026-11-25T18:00", "upcoming", "내일 11월 26일(목) 10:00"),
+    ("bok_mpc", "금통위", "2026-11-26", "2026-11-27T10:00", "released", "어제 11월 26일(목) 10:00"),
+])
+def test_macro_lens_says_whether_result_is_out(eid, label, day, now, status, say):
+    ln, summary = _macro(eid, label, day, now)
+    assert ln["status"] == status and say in ln["when"]
+    assert ln["when"] in summary
+    assert "dday" not in ln and "D-" not in summary and "D+" not in summary
+    assert ("미루지 마라" in ln["hint"]) == (status == "released")
+    assert ln["priority"] == ("high" if "2일 뒤" not in ln["when"] else "medium")
+    assert "macro" in ln["read"]
 
 
-def test_macro_lens_high_near_day():
-    today = date(2026, 8, 2)
-    out = build_focus({}, macro_events=[
-        {"id": "fomc", "label": "FOMC", "date": (today + timedelta(days=1)).isoformat()},
-    ], today=today)
-    assert out["lenses"][0]["priority"] == "high"
-    assert out["lenses"][0]["dday"] == 1
+@pytest.mark.parametrize("eid,day,on,off", [
+    # 목요일 새벽 발표: 월요일(평일 3일 전)부터 금요일까지(주말은 금요일과 같다)
+    ("fomc", "2026-12-09", ["2026-12-07T09:00", "2026-12-11T09:00", "2026-12-13T09:00"],
+     ["2026-12-04T09:00", "2026-12-14T10:01"]),
+    # 금요일 밤 고용: 목요일부터 월요일까지 — 한국 증시가 처음 반응하는 날을 포함한다
+    ("nfp", "2027-01-08", ["2027-01-07T09:00", "2027-01-11T09:00"],
+     ["2027-01-06T09:00", "2027-01-12T09:00"]),
+])
+def test_macro_window_in_weekdays(eid, day, on, off):
+    assert all(_macro(eid, eid, day, t)[0] for t in on)
+    assert not any(_macro(eid, eid, day, t)[0] for t in off)
 
 
-def test_macro_window_bounds():
-    today = date(2026, 8, 10)
-    inside = (today + timedelta(days=MACRO_DDAY_MIN)).isoformat()
-    outside = (today + timedelta(days=MACRO_DDAY_MIN - 1)).isoformat()
-    out = build_focus({}, macro_events=[
-        {"id": "fomc", "label": "FOMC", "date": inside},
-        {"id": "cpi_us", "label": "US CPI", "date": outside},
-    ], today=today)
-    ids = {ln["id"] for ln in out["lenses"]}
-    assert ids == {"fomc"}
-    assert MACRO_DDAY_MAX == 1
+def test_macro_lens_ignores_broken_date():
+    assert _macro("fomc", "FOMC", "미정", "2026-12-08T10:01") == (None, "")
 
 
 def test_flows_regime_lens_p90():
@@ -112,12 +120,12 @@ def test_prompts_mention_focus():
 
 
 def test_lens_priority_sorts_high_first():
-    today = date(2026, 8, 2)
+    now = datetime(2026, 8, 3, 9, tzinfo=KST)
     out = build_focus(
         {"flows_market": {"KOSPI": {"foreign_net": -9000, "foreign_net_p90": 1000}}},
         macro_events=[{"id": "fomc", "label": "FOMC",
-                       "date": (today + timedelta(days=1)).isoformat()}],
-        today=today,
+                       "date": "2026-08-03"}],      # 내일 새벽 발표
+        now=now,
     )
     assert out["lenses"][0]["id"] == "fomc"
     assert out["lenses"][0]["priority"] == "high"

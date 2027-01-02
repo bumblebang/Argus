@@ -1,21 +1,24 @@
 """주의층(focus) — 사실층 숫자를 '오늘 무엇에 집중할지'로 압축한다.
 
-뇌(LLM)는 평탄한 market_state 만으로는 FOMC D-2·외국인 이상 수급을 스스로
+뇌(LLM)는 평탄한 market_state 만으로는 이틀 뒤 FOMC·외국인 이상 수급을 스스로
 렌즈로 승격하지 못한다. 이 모듈이 결정적으로 lenses[] 를 만들고, 프롬프트가
 그 순서로 읽게 한다. 하드게이트는 만들지 않는다(실적 캘린더와 동일 철학).
 
-호출: CycleRunner 가 build_context 직전 — dday 가 매번 신선해야 하므로
+호출: CycleRunner 가 build_context 직전 — 이벤트의 전·후가 매번 신선해야 하므로
 배치 JSON 에 focus 를 고정 저장하지 않는다.
+
+이벤트 시점은 D+1/D-1 같은 부호로 주지 않는다. 2026-08~12 에 부호를 반대로 읽어 끝난
+FOMC 를 "앞두고" 매수를 미룬 판단이 반복됐다. 나왔는지 여부와 시각을 문장으로 준다.
 """
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Iterable
 from zoneinfo import ZoneInfo
 
-from .datasources.earnings import dday_of
+from .datasources.macro_cal import release_at
 from .gap_rebound_backtest import load_prior, prior_hint_block
 from .logging_setup import get_logger
 
@@ -24,10 +27,10 @@ log = get_logger("src.focus")
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 MACRO_CAL_PATH = DATA_DIR / "macro_calendar.json"
 
-# 매크로 이벤트 렌즈 창 — 실적(-3..21)보다 짧게(임박만 의미).
-MACRO_DDAY_MIN, MACRO_DDAY_MAX = -5, 1
-# D-1~D+1 은 priority=high.
-MACRO_HIGH_DDAY = {-1, 0, 1}
+# 매크로 이벤트 렌즈 창 — 발표 (평일 며칠 전, 며칠 후)까지 켜는가. 한국 날짜 기준.
+MACRO_WINDOW = (3, 1)
+# 매달 나오는 지표는 짧게 — 늘 켜져 있으면 렌즈가 아니다.
+MACRO_WINDOW_BY_ID = {"cpi_us": (1, 1), "nfp": (1, 1), "cpi_kr": (1, 1)}
 
 # 섹터 → 매크로 민감 태그(정적). LLM 이 만들지 않는다.
 _SECTOR_TAGS: dict[str, tuple[str, ...]] = {
@@ -113,20 +116,9 @@ def attach_krx_fields(candidates: list[dict],
                 k: v for k, v in row.items() if k not in _META_EXH}
 
 
-def _today() -> date:
-    return datetime.now(ZoneInfo("Asia/Seoul")).date()
-
-
-def _dday_from_date(d: str | date | None, today: date | None = None) -> int | None:
-    if d is None:
-        return None
-    today = today or _today()
-    if isinstance(d, date) and not isinstance(d, datetime):
-        return (d - today).days
-    try:
-        return (datetime.strptime(str(d)[:10], "%Y-%m-%d").date() - today).days
-    except (ValueError, TypeError):
-        return None
+def _weekdays(a: date, b: date) -> int:
+    """a 다음 날부터 b 까지의 평일 수(a <= b)."""
+    return sum((a + timedelta(days=i)).weekday() < 5 for i in range(1, (b - a).days + 1))
 
 
 def load_macro_events(path: Path | None = None) -> list[dict]:
@@ -141,17 +133,42 @@ def load_macro_events(path: Path | None = None) -> list[dict]:
     return list(ev) if isinstance(ev, list) else []
 
 
-def _macro_lens(ev: dict, dday: int) -> dict:
+def _macro_lens(ev: dict, now: datetime) -> dict | None:
+    """발표 시각 기준 전·후를 가른 렌즈. 창 밖이면 None."""
     eid = str(ev.get("id") or "macro").lower()
+    at = release_at(eid, ev.get("date") or "")
+    if at is None:
+        return None
+    before, after = MACRO_WINDOW_BY_ID.get(eid, MACRO_WINDOW)
+    today, day = now.date(), at.date()
     label = ev.get("label") or eid.upper()
-    hint = _MACRO_HINTS.get(eid) or (
-        f"{label} 임박. 금리·환율·수급·VIX를 먼저 교차하고 갭 추격을 경계하라.")
+    stamp = f"{day.month}월 {day.day}일({'월화수목금토일'[day.weekday()]}) {at:%H:%M}"
+    gap = abs((day - today).days)
+    if now < at:
+        if _weekdays(today, day) > before:
+            return None
+        rel = {0: "오늘", 1: "내일"}.get(gap, f"{gap}일 뒤")
+        status = "upcoming"
+        when = f"{label} 결과는 아직 나오지 않았다. {rel} {stamp} 한국시간 발표 예정."
+        hint = _MACRO_HINTS.get(eid) or (
+            f"{label} 임박. 금리·환율·수급·VIX를 먼저 교차하고 갭 추격을 경계하라.")
+    else:
+        if _weekdays(day, today) > after:
+            return None
+        rel = {0: "오늘", 1: "어제"}.get(gap, f"{gap}일 전")
+        status = "released"
+        when = (f"{label} 결과는 이미 나왔다. {rel} {stamp} 한국시간에 발표됐다. "
+                "앞둔 일정이 아니다.")
+        hint = ("결과와 그 뒤의 금리·환율·수급·주가 반응으로 읽어라. "
+                "발표 대기·임박을 이유로 판단을 미루지 마라.")
     return {
         "id": eid,
         "kind": "macro_event",
-        "dday": dday,
         "label": label,
-        "priority": "high" if dday in MACRO_HIGH_DDAY else "medium",
+        "status": status,
+        "when": when,
+        "release_kst": at.isoformat(timespec="minutes"),
+        "priority": "high" if gap <= 1 and eid not in MACRO_WINDOW_BY_ID else "medium",
         "read": list(_MACRO_READ),
         "hint": hint,
     }
@@ -184,7 +201,6 @@ def _flows_regime_lens(flows_market: dict) -> dict | None:
     return {
         "id": "flows_regime",
         "kind": "flows",
-        "dday": None,
         "label": "시장 수급 이상",
         "priority": "medium",
         "read": ["flows_market", "fx", "candidates.flows"],
@@ -215,7 +231,6 @@ def _program_flows_lens(program_flows: dict) -> dict | None:
     return {
         "id": "program_flows",
         "kind": "program",
-        "dday": None,
         "label": "프로그램매매",
         "priority": "medium",
         "read": ["program_flows", "flows_market"],
@@ -241,7 +256,6 @@ def _short_market_lens(short_market: dict) -> dict | None:
     return {
         "id": "short_market",
         "kind": "positioning",
-        "dday": None,
         "label": "시장 공매도",
         "priority": "low",
         "read": ["short_market", "candidates.positioning"],
@@ -264,7 +278,6 @@ def _positioning_lens(symbols: Iterable[dict]) -> dict | None:
     return {
         "id": "positioning",
         "kind": "positioning",
-        "dday": None,
         "label": "신용·공매도 급변",
         "priority": "medium",
         "read": ["candidates.positioning"],
@@ -307,7 +320,6 @@ def _gap_rebound_lens(wake: dict | None) -> dict | None:
     lens = {
         "id": "gap_rebound",
         "kind": "close_scan",
-        "dday": None,
         "label": "KR 갭반등(NXT)" if reason == "nxt_gap_scan" else "KR 갭반등",
         "priority": "high",
         "read": ["regime.KR", "sentiment.fear_kr", "flows_market",
@@ -331,12 +343,12 @@ def build_focus(market_state: dict | None = None, *,
                 positions: list[dict] | None = None,
                 macro_events: list[dict] | None = None,
                 wake: dict | None = None,
-                today: date | None = None) -> dict:
+                now: datetime | None = None) -> dict:
     """사실층 → focus{asof,lenses,summary}.
 
     macro_events 가 None 이면 data/macro_calendar.json 을 읽는다.
     """
-    today = today or _today()
+    now = now or datetime.now(ZoneInfo("Asia/Seoul"))
     ms = market_state or {}
     lenses: list[dict] = []
 
@@ -346,16 +358,9 @@ def build_focus(market_state: dict | None = None, *,
 
     events = macro_events if macro_events is not None else load_macro_events()
     for ev in events:
-        if not isinstance(ev, dict):
-            continue
-        dday = _dday_from_date(ev.get("date"), today)
-        if dday is None:
-            # 저장된 dday 폴백(배치 직후)
-            raw = ev.get("dday")
-            dday = int(raw) if isinstance(raw, (int, float)) else None
-        if dday is None or not (MACRO_DDAY_MIN <= dday <= MACRO_DDAY_MAX):
-            continue
-        lenses.append(_macro_lens(ev, dday))
+        ln = _macro_lens(ev, now) if isinstance(ev, dict) else None
+        if ln:
+            lenses.append(ln)
 
     fl = _flows_regime_lens(ms.get("flows_market") or {})
     if fl:
@@ -381,14 +386,17 @@ def build_focus(market_state: dict | None = None, *,
     if pl:
         lenses.append(pl)
 
-    lenses.sort(key=lambda x: (_priority_rank(x.get("priority") or ""),
-                               x.get("dday") if isinstance(x.get("dday"), int) else 99,
-                               x.get("id") or ""))
+    def _order(x: dict) -> tuple:                # 같은 우선순위면 발표가 가까운 이벤트부터
+        at = x.get("release_kst")
+        far = abs((datetime.fromisoformat(at) - now).total_seconds()) if at else float("inf")
+        return _priority_rank(x.get("priority") or ""), far, x.get("id") or ""
+
+    lenses.sort(key=_order)
 
     parts = []
     for ln in lenses:
-        if ln.get("kind") == "macro_event" and ln.get("dday") is not None:
-            parts.append(f"{ln.get('label')} D{ln['dday']:+d}")
+        if ln.get("kind") == "macro_event":
+            parts.append(ln["when"])
         elif ln.get("id") == "flows_regime":
             parts.append("외국인 수급 이상")
         elif ln.get("id") == "program_flows":
@@ -403,13 +411,11 @@ def build_focus(market_state: dict | None = None, *,
             parts.append(str(ln.get("label") or ln.get("id")))
 
     return {
-        "asof": datetime.now(ZoneInfo("Asia/Seoul")).isoformat(),
+        "asof": now.isoformat(),
         "lenses": lenses,
         "summary": " · ".join(parts) if parts else "",
     }
 
 
-# dday_of 재수출 — 테스트/매크로 캘린더 배치가 earnings 와 같은 헬퍼를 쓰게
 __all__ = ["build_focus", "macro_tags_for_sector", "attach_macro_tags",
-           "attach_krx_fields",
-           "load_macro_events", "MACRO_DDAY_MIN", "MACRO_DDAY_MAX", "dday_of"]
+           "attach_krx_fields", "load_macro_events"]

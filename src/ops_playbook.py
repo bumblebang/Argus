@@ -26,6 +26,9 @@ def actions_for(reasons: list[str], *, brain_mode: str = "ok") -> list[str]:
     if any("휴장일 캘린더" in r for r in reasons):
         add("src/market_hours.py HOLIDAYS 에 해당 연도 휴장일 추가 후 배포(NYSE·KRX 공지 기준)")
 
+    if any(r.startswith("매크로 ") for r in reasons):
+        add("data/macro_events.yaml 을 연준·한국은행·BLS 일정표와 맞춘 뒤 argus macro-cal 재실행")
+
     if any("뉴스 낡음" in r for r in reasons):
         add("logs/market_state.run.log·bot.run.log 의 '날짜를 읽지 못해 제외' 확인 후 argus market-state 재실행")
 
