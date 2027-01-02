@@ -57,7 +57,8 @@ from src.session_policy import (make_tradable_fn, market_value_due, trading_sess
                                 value_sessions_from_raw)
 from src.market_hours import is_tradable, calendar_covers, calendar_missing_years
 from src.live_slice import build_fast_slice, apply_fast_slice
-from src.datasources.dart import fetch_recent_disclosures, fetch_earnings_actuals
+from src.datasources.dart import (fetch_earnings_actuals, fetch_nine_months,
+                                  fetch_recent_disclosures)
 from src.datasources.earnings import dday_of, fetch_us_results
 from src.datasources.edgar import fetch_recent_filings
 from src.datasources.market_calendar import refresh_sessions
@@ -571,6 +572,8 @@ def _build_disclosure_watcher(cfg, store, brain,
         earnings_fn=earnings_fn,
         actuals_fn=((lambda rcept_no: fetch_earnings_actuals(dart_key, rcept_no))
                     if wcfg.get("earnings_actuals", True) else None),
+        nine_months_fn=lambda sym, year, scope: fetch_nine_months(
+            dart_key, sym, year, scope, cache=ROOT / "data" / "dart_corpcode.json"),
         imminent_fn=imminent_fn,
         imminent_after_close_hours=float(wcfg.get("imminent_after_close_hours", 4)),
         trading_sessions=trading_sessions_from_raw(cfg.raw))

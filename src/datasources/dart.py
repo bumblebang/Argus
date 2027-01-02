@@ -18,6 +18,7 @@ from xml.etree import ElementTree as ET
 import requests
 
 from .base import DataSource, SourceContext
+from .kr_earnings import METRICS, read_form
 from ..logging_setup import get_logger
 
 log = get_logger("src.dart")
@@ -207,17 +208,8 @@ def load_corp_map(api_key: str, cache: str | Path = "data/dart_corpcode.json") -
 
 
 # ── 잠정실적 document.xml (ZIP→XML/HTML TABLE) ───────────────────────
-_ACTUAL_LABELS = (
-    ("매출액", "revenue"),
-    ("영업수익", "revenue"),
-    ("영업이익", "op_profit"),
-    ("당기순이익", "net_income"),
-    ("분기순이익", "net_income"),
-)
 # 013=조회없음·014=파일없음 — 공시 직후 document 인덱스가 늦을 때. 재시도 대상.
 _RETRYABLE_DART_STATUS = {"013", "014"}
-_SKIP_AMOUNT_TOKENS = ("당해실적", "당기실적", "누계실적", "구분",
-                       "적자전환", "흑자전환", "흑자적자전환여부")
 
 
 def _empty_actuals(rcept_no: str | None = None, *, retryable: bool = False) -> dict:
@@ -227,31 +219,6 @@ def _empty_actuals(rcept_no: str | None = None, *, retryable: bool = False) -> d
     if rcept_no:
         out["rcept_no"] = rcept_no
     return out
-
-
-def _clean_amount(s: str) -> float | None:
-    """표 셀 텍스트 → float. 괄호 음수·콤마·단위 접미사 제거. 증감율(%) 는 버림."""
-    if not s:
-        return None
-    t = str(s).strip().replace(",", "").replace(" ", "").replace("\xa0", "")
-    t = t.replace("\u2212", "-").replace("\uff0d", "-")
-    if t.startswith("△"):
-        t = "-" + t[1:]
-    if not t or t in ("-", "—", "N/A", "△"):
-        return None
-    if t.endswith("%"):
-        return None
-    neg = False
-    if t.startswith("(") and t.endswith(")"):
-        neg, t = True, t[1:-1]
-    for suf in ("백만원", "억원", "천원", "원"):
-        if t.endswith(suf):
-            t = t[: -len(suf)]
-    try:
-        v = float(t)
-    except ValueError:
-        return None
-    return -v if neg else v
 
 
 def _decode_doc_bytes(raw: bytes) -> str:
@@ -278,131 +245,15 @@ def _strip_markup(text: str) -> str:
     return t
 
 
-def _iter_xml_texts(root: ET.Element):
-    for el in root.iter():
-        if el.text and el.text.strip():
-            yield el.text.strip()
-        if el.tail and el.tail.strip():
-            yield el.tail.strip()
-
-
 def parse_earnings_document_xml(xml_bytes: bytes) -> dict:
-    """잠정실적 XML/HTML → {revenue, op_profit, net_income, unit, scope, parse_ok}.
+    """실적 공시 원문 → kr_earnings.read_form 표준형 + parse_ok.
 
-    공정공시는 ZIP 안에 euc-kr/utf-8 HTML 표를 넣는 경우가 많다. 서식 편차가 커서
-    실패해도 예외를 올리지 않는다 — parse_ok=False + 빈 값.
+    아는 서식이 아니거나 금액이 비어 있으면 parse_ok=False(예외를 올리지 않는다).
     """
-    empty = _empty_actuals(retryable=False)
-    text = _decode_doc_bytes(xml_bytes)
-    plain = _strip_markup(text)
-    try:
-        root = ET.fromstring(xml_bytes)
-    except ET.ParseError:
-        return _parse_earnings_from_text(plain, base=empty)
-
-    blob = " ".join(_iter_xml_texts(root))
-    for table in root.iter():
-        tag = (table.tag or "").upper()
-        if not (tag.endswith("TABLE") or "TABLE" in tag):
-            continue
-        for tr in table.iter():
-            if not (tr.tag or "").upper().endswith("TR"):
-                continue
-            cells = []
-            for td in tr.iter():
-                if (td.tag or "").upper().endswith(("TD", "TH")):
-                    cells.append("".join(td.itertext()).strip())
-            if cells:
-                blob += " " + " ".join(cells)
-                _fill_from_labeled_cells(cells, empty)
-
-    out = _parse_earnings_from_text(blob + "\n" + plain, base=empty)
-    return out
-
-
-def _fill_from_labeled_cells(cells: list[str], out: dict) -> None:
-    if len(cells) < 2:
-        return
-    label = cells[0]
-    for needle, key in _ACTUAL_LABELS:
-        if needle in label and out.get(key) is None:
-            # 당기는 보통 라벨 다음 첫 숫자(당해실적). 마지막 숫자는 전년/증감율.
-            for cell in cells[1:]:
-                if cell in _SKIP_AMOUNT_TOKENS:
-                    continue
-                v = _clean_amount(cell)
-                if v is not None:
-                    out[key] = v
-                    break
-
-
-def _parse_earnings_from_text(text: str, base: dict | None = None) -> dict:
-    out = dict(base or _empty_actuals())
-    if "연결" in text:
-        out["scope"] = "consolidated"
-    elif "별도" in text:
-        out["scope"] = "separate"
-    if "백만원" in text:
-        out["unit"] = "백만원"
-    elif "억원" in text:
-        out["unit"] = "억원"
-    elif "원" in text:
-        out["unit"] = "원"
-
-    for needle, key in _ACTUAL_LABELS:
-        if out.get(key) is not None:
-            continue
-        # 공정공시: "매출액 당해실적 2,139,622 …" / 단순표: "매출액 1,234"
-        m = re.search(
-            rf"{needle}\s+(?:당해실적|당기실적)?\s*[:：]?\s*([\(\)\d,.\-]+)",
-            text)
-        if m:
-            v = _clean_amount(m.group(1))
-            if v is not None:
-                out[key] = v
-
-    out["parse_ok"] = any(out.get(k) is not None
-                          for k in ("revenue", "op_profit", "net_income"))
-    if out["parse_ok"]:
-        out["retryable"] = False
-    return out
-
-
-def surprise_vs_consensus(actuals: dict, consensus: dict | None) -> dict:
-    """실제 vs 네이버 컨센서스 → surprise_pct. 컨센서스 단위(억원)와 actuals.unit 맞춤.
-
-    단위가 다르면 환산 시도(백만원→억원 /100, 원→억원 /1e8). 불확실하면 해당 키 생략.
-    """
-    if not actuals or not consensus or not actuals.get("parse_ok"):
-        return {}
-    unit = actuals.get("unit") or "unknown"
-
-    def _to_eok(v, u):
-        if v is None:
-            return None
-        if u == "억원":
-            return float(v)
-        if u == "백만원":
-            return float(v) / 100.0
-        if u == "원":
-            return float(v) / 1e8
-        return None  # unknown — 서프라이즈 계산 안 함(오해 방지)
-
-    out: dict = {}
-    mapping = [("revenue", "revenue"), ("op_profit", "op_profit"),
-               ("net_income", "net_income")]
-    for akey, ckey in mapping:
-        act = _to_eok(actuals.get(akey), unit)
-        est = consensus.get(ckey)
-        if act is None or est is None:
-            continue
-        try:
-            if float(est) == 0:
-                continue
-            out[f"{akey}_surprise_pct"] = round(
-                (float(act) - float(est)) / abs(float(est)) * 100, 2)
-        except (TypeError, ValueError):
-            continue
+    form = read_form(_strip_markup(_decode_doc_bytes(xml_bytes)))
+    out = _empty_actuals()
+    if form:
+        out.update(form, parse_ok=any(form[k] is not None for k in METRICS))
     return out
 
 
@@ -476,6 +327,41 @@ def fetch_earnings_actuals(api_key: str, rcept_no: str, *,
     except Exception as e:
         log.warning("DART document 파싱 실패(%s): %s", rcept_no, e)
         return _empty_actuals(rcept_no, retryable=True)
+
+
+def fetch_nine_months(api_key: str, stock_code: str, year: int, scope: str,
+                      cache: str | Path = "data/dart_corpcode.json") -> dict | None:
+    """3분기보고서의 1~3분기 누적 매출·영업이익(억원). 못 구하면 None."""
+    try:
+        corp = load_corp_map(api_key, cache).get(stock_code)
+    except Exception as e:
+        log.warning("DART 고유번호 맵 실패: %s", e)
+        return None
+    if not corp:
+        return None
+    body: dict = {}
+    for attempt in (1, 2):
+        try:
+            r = requests.get(FNLTT_URL, params={
+                "crtfc_key": api_key, "corp_code": corp, "bsns_year": str(year),
+                "reprt_code": "11014"}, timeout=20)
+            r.raise_for_status()
+            body = r.json()
+            break
+        except Exception as e:
+            log.warning("[%s] %d년 3분기 누적 조회 실패(%d/2): %s", stock_code, year, attempt, e)
+    want = "CFS" if scope == "consolidated" else "OFS"
+    out: dict = {}
+    for row in body.get("list") or []:
+        if row.get("fs_div") != want or row.get("sj_div") not in ("IS", "CIS"):
+            continue
+        name = str(row.get("account_nm") or "").replace(" ", "")
+        key = ("revenue" if name.startswith(("매출액", "영업수익", "수익(매출액)")) else
+               "op_profit" if name.startswith("영업이익") else None)
+        amt = _to_num(row.get("thstrm_add_amount") or row.get("thstrm_amount"))
+        if key and key not in out and amt is not None:
+            out[key] = round(amt / 1e8, 2)
+    return out or None
 
 
 class DartSource(DataSource):

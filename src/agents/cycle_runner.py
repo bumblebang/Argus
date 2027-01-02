@@ -298,7 +298,7 @@ class CycleRunner:
                 item = {"symbol": r["symbol"], "report_nm": p.get("report_nm"),
                         "keyword": p.get("keyword"), "route": p.get("route"),
                         "rcept_dt": p.get("rcept_dt")}
-                for k in ("actuals", "consensus", "surprise_pct", "rcept_no",
+                for k in ("actuals", "consensus", "surprise_pct", "note", "rcept_no",
                           "market", "form", "items", "accession", "filing_date"):
                     if p.get(k) is not None:
                         item[k] = p[k]
@@ -328,7 +328,7 @@ class CycleRunner:
                         "eps_surprise_pct": p.get("eps_surprise_pct"),
                         "revenue_surprise_pct": p.get("revenue_surprise_pct"),
                         "route": p.get("route")}
-                for k in ("market", "rcept_no", "parse_ok", "unit", "scope",
+                for k in ("market", "rcept_no", "parse_ok", "unit", "scope", "period", "note",
                           "revenue_actual", "op_profit_actual", "net_income_actual",
                           "revenue_estimate", "op_profit_estimate", "net_income_estimate",
                           "op_profit_surprise_pct", "net_income_surprise_pct"):

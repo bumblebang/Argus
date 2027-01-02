@@ -19,6 +19,7 @@ from statistics import median
 import requests
 
 from ..logging_setup import get_logger
+from .kr_earnings import prev_quarter
 
 log = get_logger("src.earnings")
 
@@ -55,10 +56,13 @@ def dday_of(e: dict | None) -> int | None:
 
 
 def with_fresh_dday(e: dict | None) -> dict | None:
-    """dday 를 오늘 기준으로 갱신한 사본. 원본(캐시된 캘린더)은 건드리지 않는다."""
+    """dday 를 오늘 기준으로 갱신한 LLM 입력용 사본. 원본(캐시된 캘린더)은 건드리지 않는다.
+
+    basis 는 공시 워처가 기준을 대조할 때만 쓰는 값이라 뺀다.
+    """
     if not e:
         return e
-    return dict(e, dday=dday_of(e))
+    return {k: v for k, v in e.items() if k != "basis"} | {"dday": dday_of(e)}
 
 
 def _num(v) -> float | None:
@@ -114,11 +118,46 @@ def _kr_consensus(fin: dict, code: str) -> dict | None:
     return out
 
 
+def _kr_column(fin: dict, key: str) -> dict | None:
+    """재무 표에서 이미 발표된 기간(key=YYYYMM) 하나의 실적(억원). 없으면 None."""
+    if not any(t.get("key") == key and t.get("isConsensus") != "Y"
+               for t in fin.get("trTitleList") or []):
+        return None
+    out: dict = {"period": key}
+    for r in fin.get("rowList") or []:
+        name = _KR_ROWS.get(r.get("title"))
+        if name and name != "eps":
+            out[name] = _num(((r.get("columns") or {}).get(key) or {}).get("value"))
+    return out if any(v is not None for k, v in out.items() if k != "period") else None
+
+
+def _annual_table(code: str, timeout: int) -> dict:
+    """연간 재무 표. 실패해도 직전 분기 대조는 남도록 {} 를 돌려준다."""
+    try:
+        r = _get_json(f"{NAVER_BASE}/{code}/finance/annual", headers=_UA, timeout=timeout)
+        return (r or {}).get("financeInfo") or {}
+    except Exception as e:
+        log.warning("[%s] 네이버 연간 실적 조회 실패(연간 공시 대조 생략): %s", code, e)
+        return {}
+
+
+def _kr_basis(quarter: dict, consensus: dict | None, annual_fn) -> dict | None:
+    """예상치와 같은 출처의 직전 기간 실적 — 공시가 같은 기준인지 대조하는 데 쓴다."""
+    period = (consensus or {}).get("period") or ""
+    if len(period) != 6:
+        return None
+    out = {"prev_quarter": _kr_column(quarter, prev_quarter(period))}
+    if period.endswith("12"):           # 4분기 — 연간 공시 대조용 전년 실적
+        out["last_year"] = _kr_column(annual_fn(), f"{int(period[:4]) - 1}12")
+    return {k: v for k, v in out.items() if v} or None
+
+
 def fetch_kr_earnings(code: str, timeout: int = 15) -> dict | None:
     """한국 종목(6자리)의 다음 실적발표 일정 + 컨센서스 + 애널리스트 지표.
 
-    네이버 모바일 무인증 API 2콜(integration = IR 일정·컨센서스 요약,
-    finance/quarter = 분기 재무 추정치). 일정(irScheduleInfo)은 null 일 수 있으므로
+    네이버 모바일 무인증 API 2~3콜(integration = IR 일정·컨센서스 요약,
+    finance/quarter = 분기 재무 추정치, 4분기 예상치일 때만 finance/annual = 전년 실적).
+    일정(irScheduleInfo)은 null 일 수 있으므로
     date/dday/title 이 전부 None 이어도 컨센서스만으로 유효한 dict 를 돌려준다.
     실패 시 None(호출측이 그 종목만 건너뛰게).
     """
@@ -135,7 +174,7 @@ def fetch_kr_earnings(code: str, timeout: int = 15) -> dict | None:
                  "date": sched.get("irScheduleDate"),
                  "dday": sched.get("irScheduleDday"),
                  "title": sched.get("title"), "hour": None,
-                 "consensus": None, "analyst": None, "surprise_history": []}
+                 "consensus": None, "basis": None, "analyst": None, "surprise_history": []}
 
     cons_info = integ.get("consensusInfo") or {}
     recomm = _num(cons_info.get("recommMean"))
@@ -147,6 +186,7 @@ def fetch_kr_earnings(code: str, timeout: int = 15) -> dict | None:
         fq = _get_json(f"{NAVER_BASE}/{code}/finance/quarter", headers=_UA, timeout=timeout)
         fin = (fq or {}).get("financeInfo") or {}
         out["consensus"] = _kr_consensus(fin, code)
+        out["basis"] = _kr_basis(fin, out["consensus"], lambda: _annual_table(code, timeout))
     except Exception as e:
         log.warning("[%s] 네이버 분기 컨센서스 조회 실패(일정만 사용): %s", code, e)
     return out
