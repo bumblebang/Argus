@@ -155,7 +155,7 @@ db_backup:
 # 뇌·밸류·주문은 이 자료를 읽지 않는다. 끄면 수집과 관련 경보가 모두 멈춘다.
 flow:
   enabled: false
-  ai:                          # 쟁점 쓰기(뉴스·공시를 읽고 원인별로 이어 쓰는 기록)
+  ai:                          # 쟁점 쓰기(뉴스·공시를 원인별로 이어 쓰는 기록)와 하루 한 장 투자 의견서
     enabled: false
     daily_cap_usd: 2.0         # 하루(한국 시각) 상한. 넘으면 멈추고 경보
     # model: claude-sonnet-5-5

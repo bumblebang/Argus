@@ -21,11 +21,13 @@ _KST = ZoneInfo("Asia/Seoul")
 
 # 1. 마지막으로 성공한 지 이만큼 지나면 (시간)
 JOB_LIMIT_H = {"news": 6, "symbols": 30, "outlook": 50, "outlook_kr": 50, "rates": 30,
-               "reports": 30, "history": 80, "links": 24 * 10, "boards": 30, "issues": 30}
+               "reports": 30, "history": 80, "links": 24 * 10, "boards": 30, "issues": 30, "score": 30,
+               "opinion": 54}            # 의견서는 일요일에 쉰다
 JOB_KO = {"news": "뉴스", "symbols": "종목 뉴스·공시", "outlook": "이익 전망(야후)",
           "outlook_kr": "이익 전망(와이즈)", "rates": "금리·신용", "reports": "증권사 보고서",
-          "history": "분기 전망 과거 기록", "links": "금리·유가 민감도", "boards": "환경판·전망판", "issues": "쟁점"}
-AI_JOBS = frozenset({"issues"})   # flow.ai.enabled 를 켠 뒤에만 본다
+          "history": "분기 전망 과거 기록", "links": "금리·유가 민감도", "boards": "환경판·전망판", "issues": "쟁점",
+          "score": "채점표", "opinion": "투자 의견서"}
+AI_JOBS = frozenset({"issues", "opinion"})   # flow.ai.enabled 를 켠 뒤에만 본다
 ISSUE_OLD_D = 3                  # 5. 공통 쟁점의 가장 최근 사건 날짜
 NEWS_LIMIT_H = 24                # 2. 출처별 가장 최근 기사
 KR_HOLIDAY_D = 14                #    국내 공시·보고서·지표 — 지난 10년 연휴 최대 간격이 11일

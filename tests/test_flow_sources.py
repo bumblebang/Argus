@@ -228,3 +228,20 @@ def test_redaction_covers_new_sources():
     s = redact_secrets("https://www.alphavantage.co/query?function=X&apikey=ABCDEF12 "
                        "https://ecos.bok.or.kr/api/StatisticSearch/KEYKEY99/json/kr")
     assert "ABCDEF12" not in s and "KEYKEY99" not in s
+
+
+def test_todays_bar_is_taken_only_after_the_close():
+    """06:30 회차가 간밤 미국장을 알아야 한다. 장중 값은 여전히 받지 않는다."""
+    def body(tz, start, end):
+        ts = lambda d: int(d.timestamp())          # noqa: E731
+        return {"chart": {"result": [{"meta": {"exchangeTimezoneName": tz, "currentTradingPeriod": {"regular": {
+            "start": ts(start), "end": ts(end)}}}, "timestamp": [ts(start)], "indicators": {"quote": [{"close": [1.5]}]}}]}}
+    at = lambda h, m=0: datetime(2027, 1, 4, h, m, tzinfo=timezone.utc)      # noqa: E731
+    us = body("America/New_York", at(14, 30), at(21))
+    assert S.parse_yahoo_chart(us, now=at(20, 59)) == [] and S.parse_yahoo_chart(us, now=at(21, 10)) == []
+    assert S.parse_yahoo_chart(us, now=at(21, 30)) == [("2027-01-04", 1.5)]           # 한국 06:30
+    kr = body("Asia/Seoul", at(0), at(6))
+    assert S.parse_yahoo_chart(kr, now=at(6, 29)) == []                                # 한국 15:29, 아직 장중
+    assert S.parse_yahoo_chart(kr, now=at(11, 30)) == [("2027-01-04", 1.5)]           # 한국 20:30
+    del us["chart"]["result"][0]["meta"]["currentTradingPeriod"]
+    assert S.parse_yahoo_chart(us, now=at(23)) == []                                   # 마감을 모르면 받지 않는다

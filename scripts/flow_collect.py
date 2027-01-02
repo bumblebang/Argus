@@ -5,11 +5,12 @@
   argus flow-collect boards            # 받아 둔 자료로 화면(지도 탭)만 다시 만들기
   argus flow-collect rates reports     # 골라서
   argus flow-collect issues            # 쟁점 쓰기(AI 비용 있음, flow.ai.enabled)
+  argus flow-collect score opinion     # 채점표와 오늘의 투자 의견서(AI)
   argus flow-collect seed              # 9월 이후 쌓인 과거 뉴스 한 번 넣기
   argus flow-collect --backfill-from 2026-08-31   # 쟁점 장부의 출발점을 과거 뉴스로 한 번 만들기(AI 약 6달러)
   argus flow-collect --status          # 마지막 수집 상태와 경보 사유
 
-AI 는 쟁점 쓰기에서만 부른다. 매매 쪽 파일은 읽기만 한다. config.yaml 의 flow.enabled 가 꺼져 있으면 아무것도 하지 않는다.
+AI 는 쟁점과 투자 의견서에서만 부른다. 매매 쪽 파일은 읽기만 한다. config.yaml 의 flow.enabled 가 꺼져 있으면 아무것도 하지 않는다.
 종료 코드: 0 성공·꺼짐 / 1 실패한 작업 있음 / 2 잘못된 작업 이름.
 """
 from __future__ import annotations
@@ -98,7 +99,7 @@ def backfill(ctx, start: str, *, force: bool) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="투자 지도 수집")
-    ap.add_argument("jobs", nargs="*", help="news·symbols·outlook·outlook_kr·rates·reports·history·links·boards·issues·seed·daily")
+    ap.add_argument("jobs", nargs="*", help="news·symbols·outlook·outlook_kr·rates·reports·history·links·boards·issues·score·opinion·seed·daily")
     ap.add_argument("--status", action="store_true", help="수집하지 않고 상태만 출력")
     ap.add_argument("--force", action="store_true", help="오늘 이미 받은 하루 한 번짜리도 다시")
     ap.add_argument("--data", default=None, help="대상 목록을 읽을 data 폴더(개발 worktree 용)")
