@@ -69,6 +69,7 @@ BRAIN_MODE = _paths.resolve("brain_mode", configured="data/brain_mode.json")
 MARKET_STATE = ROOT / "data" / "market_state.json"
 VALUE_WATCHLIST = ROOT / "data" / "value_watchlist.json"
 FROZEN_STATE = ROOT / "data" / "state" / "frozen_inputs.json"
+MACRO_CALENDAR = ROOT / "data" / "macro_calendar.json"
 ALERT = ROOT / "data" / "ALERT.json"
 ALERTS_LOG = ROOT / "data" / "alerts.jsonl"
 _PUSH_STATE = ROOT / "data" / "alert_push_state.json"
@@ -928,6 +929,16 @@ def _calendar_reasons(now: float) -> list[str]:
     return [f"휴장일 캘린더 미갱신: {m} {'·'.join(ys)}년" for m, ys in gaps.items() if ys]
 
 
+def _macro_calendar_reasons(now: float) -> list[str]:
+    """FOMC·금통위·CPI·고용 일정이 비어 가거나 공식 페이지와 다른지(2027 일정이 0건이었다)."""
+    try:
+        from src.datasources.macro_cal import calendar_reasons, read_calendar
+        return calendar_reasons(read_calendar(MACRO_CALENDAR),
+                                datetime.fromtimestamp(now, ZoneInfo("Asia/Seoul")))
+    except Exception:
+        return []
+
+
 def _news_reasons(now: float) -> list[str]:
     """뇌에 전달될 뉴스가 살아 있는지 — 파일 갱신 시각이 아니라 **기사 날짜**를 본다.
 
@@ -1042,6 +1053,7 @@ def main() -> int:
     reasons.extend(crosscheck_reasons(now))
     reasons.extend(_db_backup_reasons(now, cfg_raw))
     reasons.extend(_calendar_reasons(now))
+    reasons.extend(_macro_calendar_reasons(now))
     reasons.extend(_news_reasons(now))
     reasons.extend(_frozen_reasons(now))
     reasons.extend(_flow_reasons(now, cfg_raw))

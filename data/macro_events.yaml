@@ -1,8 +1,9 @@
-# 매크로 이벤트 정본(큐레이티드). Finnhub /calendar/economic 은 무료티어 403
-# 이라 이 파일이 SSOT. 연말·연초에 다음 해 일정을 갱신한다.
+# 매크로 이벤트 일정. 연말·연초에 다음 해 일정을 넣는다(비면 alert_check 가 알린다).
+# FOMC·금통위는 배치가 공식 페이지를 매일 읽어 우선하고, 이 파일은 못 읽었을 때 쓴다.
+# 미국 CPI·고용은 노동통계국이 스크립트 접속을 막아 이 파일이 정본이다.
 #
 # id: focus 렌즈 id (fomc / bok_mpc / cpi_us / cpi_kr / nfp)
-# date: 발표일(YYYY-MM-DD). FOMC 는 회의 둘째 날(성명 발표일).
+# date: **현지** 발표일(YYYY-MM-DD). FOMC 는 회의 둘째 날(성명 발표일). 발표 시각은 macro_cal._RELEASE.
 # market: US | KR
 # label: 표시명
 
@@ -26,3 +27,50 @@ events:
   - {id: bok_mpc, label: 금통위, date: "2026-08-27", market: KR}
   - {id: bok_mpc, label: 금통위, date: "2026-10-22", market: KR}
   - {id: bok_mpc, label: 금통위, date: "2026-11-26", market: KR}
+
+  # ── FOMC 2027 (연준 2026-11-12 개정). 10/26~27 은 금리를 정하지 않는 전략 회의라 뺀다 ──
+  - {id: fomc, label: FOMC, date: "2027-01-27", market: US}
+  - {id: fomc, label: FOMC, date: "2027-03-17", market: US}
+  - {id: fomc, label: FOMC, date: "2027-04-28", market: US}
+  - {id: fomc, label: FOMC, date: "2027-06-09", market: US}
+  - {id: fomc, label: FOMC, date: "2027-07-28", market: US}
+  - {id: fomc, label: FOMC, date: "2027-09-15", market: US}
+  - {id: fomc, label: FOMC, date: "2027-11-17", market: US}
+
+  # ── 한국은행 금통위 통화정책방향 2027 ──
+  - {id: bok_mpc, label: 금통위, date: "2027-01-14", market: KR}
+  - {id: bok_mpc, label: 금통위, date: "2027-02-25", market: KR}
+  - {id: bok_mpc, label: 금통위, date: "2027-04-09", market: KR}
+  - {id: bok_mpc, label: 금통위, date: "2027-05-27", market: KR}
+  - {id: bok_mpc, label: 금통위, date: "2027-07-15", market: KR}
+  - {id: bok_mpc, label: 금통위, date: "2027-08-26", market: KR}
+  - {id: bok_mpc, label: 금통위, date: "2027-10-15", market: KR}
+  - {id: bok_mpc, label: 금통위, date: "2027-11-25", market: KR}
+
+  # ── 미국 CPI 2027 (노동통계국·예산관리국 일정표 대조) ──
+  - {id: cpi_us, label: 미국 CPI, date: "2027-01-13", market: US}
+  - {id: cpi_us, label: 미국 CPI, date: "2027-02-11", market: US}
+  - {id: cpi_us, label: 미국 CPI, date: "2027-03-10", market: US}
+  - {id: cpi_us, label: 미국 CPI, date: "2027-04-13", market: US}
+  - {id: cpi_us, label: 미국 CPI, date: "2027-05-12", market: US}
+  - {id: cpi_us, label: 미국 CPI, date: "2027-06-10", market: US}
+  - {id: cpi_us, label: 미국 CPI, date: "2027-07-14", market: US}
+  - {id: cpi_us, label: 미국 CPI, date: "2027-08-11", market: US}
+  - {id: cpi_us, label: 미국 CPI, date: "2027-09-14", market: US}
+  - {id: cpi_us, label: 미국 CPI, date: "2027-10-14", market: US}
+  - {id: cpi_us, label: 미국 CPI, date: "2027-11-10", market: US}
+  - {id: cpi_us, label: 미국 CPI, date: "2027-12-10", market: US}
+
+  # ── 미국 고용보고서 2027 (노동통계국·예산관리국 일정표 대조) ──
+  - {id: nfp, label: 미국 고용, date: "2027-01-08", market: US}
+  - {id: nfp, label: 미국 고용, date: "2027-02-05", market: US}
+  - {id: nfp, label: 미국 고용, date: "2027-03-05", market: US}
+  - {id: nfp, label: 미국 고용, date: "2027-04-02", market: US}
+  - {id: nfp, label: 미국 고용, date: "2027-05-07", market: US}
+  - {id: nfp, label: 미국 고용, date: "2027-06-04", market: US}
+  - {id: nfp, label: 미국 고용, date: "2027-07-02", market: US}
+  - {id: nfp, label: 미국 고용, date: "2027-08-06", market: US}
+  - {id: nfp, label: 미국 고용, date: "2027-09-03", market: US}
+  - {id: nfp, label: 미국 고용, date: "2027-10-08", market: US}
+  - {id: nfp, label: 미국 고용, date: "2027-11-05", market: US}
+  - {id: nfp, label: 미국 고용, date: "2027-12-03", market: US}
