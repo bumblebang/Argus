@@ -152,9 +152,14 @@ db_backup:
   max_age_hours: 36          # alert-check: 최신 백업이 이보다 오래되면 경보
 
 # 투자 지도 수집(`argus flow-collect`) — 뉴스·공시·보고서·이익 전망·목표가·금리를 data/state/flow.db 에 쌓는다.
-# AI 호출 없음. 뇌·밸류·주문은 이 자료를 읽지 않는다. 끄면 수집과 관련 경보가 모두 멈춘다.
+# 뇌·밸류·주문은 이 자료를 읽지 않는다. 끄면 수집과 관련 경보가 모두 멈춘다.
 flow:
   enabled: false
+  ai:                          # 쟁점 쓰기(뉴스·공시를 읽고 원인별로 이어 쓰는 기록)
+    enabled: false
+    daily_cap_usd: 2.0         # 하루(한국 시각) 상한. 넘으면 멈추고 경보
+    # model: claude-sonnet-5-5
+    # backfill_cap_usd: 6.0    # 과거분을 한 번 만들 때의 상한(하루 상한과 따로)
   # news_feeds: {이름: RSS 주소}   # 비우면 src/flow/sources.py 기본 목록
 
 risk:

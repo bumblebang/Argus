@@ -91,6 +91,49 @@ CREATE TABLE IF NOT EXISTS marks(
 );
 CREATE INDEX IF NOT EXISTS ix_marks ON marks(kind, subject, id);
 
+-- 쟁점 = 여러 날에 걸쳐 시장·업종·종목을 움직이는 원인 하나. 규칙은 issues.py
+CREATE TABLE IF NOT EXISTS issues(
+  id INTEGER PRIMARY KEY, layer TEXT NOT NULL,   -- common | sector | symbol
+  subject TEXT NOT NULL,                         -- 공통은 '', 업종 이름, 종목 코드
+  title TEXT NOT NULL, state TEXT NOT NULL, side TEXT, affects TEXT,
+  since TEXT NOT NULL, last_event TEXT NOT NULL, merged_into INTEGER,
+  learned_at REAL NOT NULL, updated_at REAL NOT NULL, backfill INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_issues ON issues(layer, subject, state);
+
+-- '지금 상태' 문장의 모든 판. 지금 판은 valid_to 가 비어 있다
+CREATE TABLE IF NOT EXISTS issue_versions(
+  id INTEGER PRIMARY KEY, issue_id INTEGER NOT NULL,
+  asof TEXT NOT NULL,                            -- 이 날까지의 사건을 읽고 썼다
+  valid_from REAL NOT NULL, valid_to REAL,       -- 봇이 이 문장을 믿고 있던 기간
+  state TEXT, side TEXT, now TEXT, refs TEXT, affects TEXT, run_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_issue_versions ON issue_versions(issue_id, valid_to);
+
+CREATE TABLE IF NOT EXISTS issue_points(
+  id INTEGER PRIMARY KEY, issue_id INTEGER NOT NULL, date TEXT NOT NULL, text TEXT NOT NULL, refs TEXT NOT NULL,
+  stage TEXT NOT NULL,                           -- 가안 | 확정
+  learned_at REAL NOT NULL, ended_at REAL, ended_why TEXT, replaced_by INTEGER, run_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_issue_points ON issue_points(issue_id, ended_at);
+
+-- 공통 쟁점이 업종에 어떻게 닿는가
+CREATE TABLE IF NOT EXISTS issue_links(
+  id INTEGER PRIMARY KEY, common_id INTEGER NOT NULL, sector TEXT NOT NULL, how TEXT NOT NULL, refs TEXT,
+  valid_from REAL NOT NULL, valid_to REAL, maker TEXT, run_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_issue_links ON issue_links(sector, valid_to);
+
+-- 어디까지 읽었나. 실패하면 움직이지 않아 다음 회차가 이어 읽는다
+CREATE TABLE IF NOT EXISTS cursors(key TEXT PRIMARY KEY, learned_at REAL NOT NULL) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS ai_runs(
+  id INTEGER PRIMARY KEY, task TEXT NOT NULL, started_at REAL NOT NULL, ended_at REAL, ok INTEGER,
+  model TEXT, prompt_rev TEXT, cost_usd REAL, tokens_in INTEGER, tokens_out INTEGER,
+  facts INTEGER, kept INTEGER, rejected INTEGER, backfill INTEGER NOT NULL DEFAULT 0, detail TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_ai_runs ON ai_runs(started_at);
+
 CREATE TABLE IF NOT EXISTS runs(
   id INTEGER PRIMARY KEY, job TEXT NOT NULL, started_at REAL NOT NULL, ended_at REAL,
   ok INTEGER, seen INTEGER, added INTEGER, detail TEXT
@@ -277,6 +320,15 @@ class FlowStore:
                 "INSERT INTO runs(job,started_at,ended_at,ok,seen,added,detail) VALUES(?,?,?,?,?,?,?)",
                 (job, started_at, time.time() if ended_at is None else ended_at, int(ok), seen, added,
                  json.dumps(detail or {}, ensure_ascii=False)))
+
+    def cursor(self, key: str) -> float:
+        r = self.conn.execute("SELECT learned_at FROM cursors WHERE key=?", (key,)).fetchone()
+        return r[0] if r else 0.0
+
+    def move_cursors(self, keys: Iterable[str], ts: float) -> None:
+        with self.conn:
+            self.conn.executemany("INSERT INTO cursors VALUES(?,?) ON CONFLICT(key) DO UPDATE SET"
+                                  " learned_at=max(learned_at, excluded.learned_at)", [(k, ts) for k in keys])
 
     def last_ok(self, job: str) -> float | None:
         return self.conn.execute("SELECT max(started_at) FROM runs WHERE job=? AND ok=1",

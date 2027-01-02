@@ -19,6 +19,7 @@ import time
 from collections import defaultdict, deque
 from datetime import datetime
 from html import escape
+from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -29,7 +30,7 @@ from src.market_hours import is_open, current_session, is_tradable  # noqa: E402
 from src.engine.singleton import _pid_alive  # noqa: E402
 from src.agents.value_trade import compute_sleeve  # noqa: E402
 from src.exit_reasons import exit_reason_ko, refine_exit_reason  # noqa: E402
-from src import dashboard_map  # noqa: E402
+from src import dashboard_flow, dashboard_map  # noqa: E402
 from src import paths as _paths  # noqa: E402
 
 # configured=레거시 문자열 유지 → G0 경로 계약 + dual-resolve(컷오버 후 state/)
@@ -46,6 +47,7 @@ VALUE_WATCHLIST = ROOT / "data" / "value_watchlist.json"
 VALUE_DECISIONS = ROOT / "data" / "value_decisions.jsonl"
 CONFIG = ROOT / "config.yaml"
 FLOW_BOARD = _paths.data_root() / "data" / "state" / "flow_board.json"   # 투자 지도(수집 쪽이 만든다)
+FLOW_STORY = _paths.data_root() / "data" / "state" / "flow_story"        # 쟁점 기록(날짜별 한 장)
 
 _KST = ZoneInfo("Asia/Seoul")
 
@@ -1489,7 +1491,7 @@ def _latest_prices(cur, symbols: list[str]) -> dict:
     return out
 
 
-def _gather() -> dict:
+def _gather(flow_day: str | None = None) -> dict:
     now = time.time()
     cut = now - WINDOW_SEC
     tsess = _load_trading_sessions()
@@ -1682,6 +1684,7 @@ def _gather() -> dict:
     data["sentiment"] = sent if isinstance(sent, dict) else {}
     data["fear_history"] = _read_fear_history()
     data["map"] = dashboard_map.load(FLOW_BOARD)
+    data["flow"] = dashboard_flow.load(FLOW_STORY, flow_day)
     data["trades"] = _store_trade_stats(
         data.get("closed_pos"),
         paper=data.get("paper"),
@@ -2142,12 +2145,14 @@ table.trades td.num{font-variant-numeric:tabular-nums;font-family:ui-monospace,C
 #t-perf:checked~.tabbar label[for=t-perf],
 #t-value:checked~.tabbar label[for=t-value],
 #t-map:checked~.tabbar label[for=t-map],
+#t-flow:checked~.tabbar label[for=t-flow],
 #t-system:checked~.tabbar label[for=t-system]{color:#e6e9ef;background:#141925;border-color:#222a3a;}
 #t-today:checked~.page-today,
 #t-research:checked~.page-research,
 #t-perf:checked~.page-perf,
 #t-value:checked~.page-value,
 #t-map:checked~.page-map,
+#t-flow:checked~.page-flow,
 #t-system:checked~.page-system{display:block;}
 /* 리서치 도씨에 카드 */
 .dos-help{font-size:12px;color:#8b94a3;line-height:1.55;margin:0 0 12px;}
@@ -4284,7 +4289,7 @@ BENCH_CHART_JS = """
 TAB_JS = """
 <script>
 (function(){
-  var ids=['today','research','perf','value','map','system'];
+  var ids=['today','research','perf','value','map','flow','system'];
   try{
     var saved=localStorage.getItem('argusTab');
     if(saved){var el=document.getElementById('t-'+saved); if(el) el.checked=true;}
@@ -4335,7 +4340,7 @@ def render(d: dict) -> str:
     parts = ["<!doctype html><html lang=ko><head><meta charset=utf-8>",
              f"<meta http-equiv=refresh content={REFRESH_SEC}>",
              "<meta name=viewport content='width=device-width,initial-scale=1'>",
-             "<title>Argus Night Watch</title><style>", CSS, dashboard_map.MAP_CSS, "</style>",
+             "<title>Argus Night Watch</title><style>", CSS, dashboard_map.MAP_CSS, dashboard_flow.FLOW_CSS, "</style>",
              # 탭 라디오보다 먼저 저장된 탭을 읽어 첫 페인트 깜빡임 줄임
              "<script>(function(){try{var s=localStorage.getItem('argusTab');"
              "if(s)document.documentElement.setAttribute('data-tab',s);}catch(e){}})();</script>",
@@ -4368,6 +4373,7 @@ def render(d: dict) -> str:
     parts.append('<input type=radio name=tab id=t-perf>')
     parts.append('<input type=radio name=tab id=t-value>')
     parts.append('<input type=radio name=tab id=t-map>')
+    parts.append('<input type=radio name=tab id=t-flow>')
     parts.append('<input type=radio name=tab id=t-system>')
     parts.append("<script>(function(){try{var s=localStorage.getItem('argusTab')||"
                  "document.documentElement.getAttribute('data-tab');"
@@ -4378,12 +4384,14 @@ def render(d: dict) -> str:
                  '<label for=t-perf>성과</label>'
                  '<label for=t-value>밸류</label>'
                  '<label for=t-map>지도</label>'
+                 '<label for=t-flow>흐름</label>'
                  '<label for=t-system>시스템</label></nav>')
     parts.append(_today_html(d))
     parts.append(_research_html(d))
     parts.append(_perf_html(d))
     parts.append(_value_html(d))
     parts.append(dashboard_map.render(d.get("map"), now))
+    parts.append(dashboard_flow.render(d.get("flow"), now))
     parts.append(_system_html(d))
     parts.append('</div>')  # .tabs
     parts.append(f"<div class=foot>Argus · 읽기전용 대시보드 · {datetime.fromtimestamp(now).strftime('%H:%M:%S')} 생성</div>")
@@ -4398,7 +4406,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ("/favicon.ico",):
             self.send_response(204); self.end_headers(); return
         try:
-            html = render(_gather())
+            day = (parse_qs(urlsplit(self.path).query).get("flow") or [None])[0]     # 흐름 탭의 날짜
+            html = render(_gather(flow_day=day))
         except Exception as e:  # 대시보드는 절대 죽지 않게
             html = f"<html><body style='background:#0b0e14;color:#ff5c63;font-family:monospace;padding:40px'>" \
                    f"render error: {escape(str(e))}</body></html>"

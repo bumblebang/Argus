@@ -1,4 +1,4 @@
-"""수집 작업 — 출처에서 받아 flow.db 에 쌓는다. AI 호출 없음, 매매 파일은 읽기만 한다.
+"""수집 작업 — 출처에서 받아 flow.db 에 쌓는다. 매매 파일은 읽기만 한다. AI 는 쟁점 작업에서만 부른다.
 
 작업(job)마다 실행 기록(runs)을 남긴다. 한 출처가 실패해도 나머지는 계속한다.
 """
@@ -18,9 +18,12 @@ from zoneinfo import ZoneInfo
 from ..logging_setup import get_logger
 from ..news_time import parse_news_ts
 from . import board as B
+from . import daily as D
 from . import links as L
 from . import sources as S
+from . import story as T
 from .http import Blocked, Http
+from .llm import DAILY_CAP_USD, Caller, brain_ok, client_factory
 from .store import FlowStore
 from .universe import Sym, load_universe, name_keys, names_company, roles, sectors
 
@@ -41,6 +44,7 @@ class Ctx:
     env: dict = field(default_factory=lambda: dict(os.environ))
     now: float = field(default_factory=time.time)
     feeds: dict | None = None
+    raw: dict = field(default_factory=dict)      # config.yaml
     workers: int = 4
     _universe: list[Sym] | None = None
 
@@ -434,12 +438,32 @@ def job_boards(ctx: Ctx, st: FlowStore) -> Result:
                   {"env": n_env, "rows": n_rows, "first": fresh["first"], "message": B.message(fresh)})
 
 
+# ── 쟁점 ────────────────────────────────────────────────────────────────
+def ai_config(raw: dict) -> dict:
+    return (raw.get("flow") or {}).get("ai") or {}
+
+
+def job_issues(ctx: Ctx, st: FlowStore) -> Result:
+    """새 사건을 AI 에게 읽혀 쟁점을 이어 쓴다. 뇌가 정상이 아니면 이번 회차는 쉰다."""
+    cfg = ai_config(ctx.raw)
+    gate = lambda: brain_ok(ctx.data_dir / "state")          # noqa: E731 — 호출마다 다시 본다
+    if not gate():
+        return Result(False, detail={"error": "뇌가 정상 상태가 아니라 쉼"})
+    call = Caller(ctx.db, client_factory(ctx.raw, ctx.data_dir), cap=float(cfg.get("daily_cap_usd", DAILY_CAP_USD)),
+                  gate=gate, now=ctx.now)
+    held, under = roles(ctx.data_dir)
+    got = D.run(ctx.db, call, now=ctx.now, syms=ctx.universe, held=held, sector_of=sectors(ctx.data_dir))
+    T.write(T.build(st, now=ctx.now, held=held, undervalued=under, names={s.symbol: s.name for s in ctx.universe}),
+            ctx.db.with_name(T.DIR))
+    return Result(got.pop("ok"), got["symbols"], got["kept"], got)
+
+
 JOBS: dict[str, Callable[[Ctx, FlowStore], Result]] = {
     "news": job_news, "symbols": job_symbols, "outlook": job_outlook, "outlook_kr": job_outlook_kr,
     "rates": job_rates, "reports": job_reports, "history": job_history, "seed": job_seed,
-    "links": job_links, "boards": job_boards}
-DAILY = ("symbols", "outlook", "outlook_kr", "rates", "reports", "history", "links", "boards")
-AFTER = ("links", "boards")      # 앞 작업들이 받은 자료를 쓰므로 차례대로 마지막에
+    "links": job_links, "boards": job_boards, "issues": job_issues}
+DAILY = ("symbols", "outlook", "outlook_kr", "rates", "reports", "history", "links", "boards", "issues")
+AFTER = ("links", "boards", "issues")            # 앞 작업들이 받은 자료를 쓰므로 차례대로 마지막에
 ONCE_A_DAY = frozenset({"outlook", "outlook_kr", "history"})
 
 
@@ -452,6 +476,8 @@ def run_job(name: str, ctx: Ctx, *, force: bool = False) -> Result | None:
                 log.info("[flow:%s] 오늘 이미 받음 — 건너뜀", name)
                 return None
         if name == "links" and not force and not L.stale(st.last_ok(name), ctx.now):
+            return None
+        if name == "issues" and not ai_config(ctx.raw).get("enabled"):       # AI 비용이 드는 작업은 따로 켠다
             return None
         t0 = time.time()
         try:

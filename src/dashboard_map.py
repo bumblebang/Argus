@@ -137,7 +137,8 @@ def _rows_html(rows: list[dict]) -> str:
             why += (f"<div class=map-note>이익 {s['eps']:+.0%} · 배수 {s['multiple']:+.0%}</div>")
         target = f"{_pct(s['target'])}<div class=map-note>{s['firms']}곳</div>" if s else _pct(None)
         p.append(f"<tr><td class=l2>{escape(str(r.get('name') or r['symbol']))}"
-                 f"<div class=map-note>{escape(r.get('sector') or '')}</div></td>"
+                 f"<div class=map-note>{escape(r.get('sector') or '')}</div>"
+                 + (f"<div class=map-note>쟁점: {escape(r['issue'])}</div>" if r.get("issue") else "") + "</td>"
                  f"<td class='mono r'>{_pct(r.get('chg7'))}</td><td class='mono r'>{_pct(r.get('chg30'))}</td>"
                  f"<td class='mono r'><b>{_pct(r.get('chg90'))}</b></td><td class='mono r'>{moved}</td>"
                  f"<td class='mono r'>{target}</td><td>{why}</td><td>{_status(r)}</td></tr>")

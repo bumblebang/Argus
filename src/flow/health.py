@@ -13,6 +13,7 @@ from pathlib import Path
 from statistics import median
 from zoneinfo import ZoneInfo
 
+from .issues import QUIET_DAYS, SYMBOL, load, must_cover
 from .sources import KR_SERIES, NEWS_FEEDS, SERIES, STEP_SERIES
 from .store import FlowStore, db_path
 
@@ -20,10 +21,12 @@ _KST = ZoneInfo("Asia/Seoul")
 
 # 1. 마지막으로 성공한 지 이만큼 지나면 (시간)
 JOB_LIMIT_H = {"news": 6, "symbols": 30, "outlook": 50, "outlook_kr": 50, "rates": 30,
-               "reports": 30, "history": 80, "links": 24 * 10, "boards": 30}
+               "reports": 30, "history": 80, "links": 24 * 10, "boards": 30, "issues": 30}
 JOB_KO = {"news": "뉴스", "symbols": "종목 뉴스·공시", "outlook": "이익 전망(야후)",
           "outlook_kr": "이익 전망(와이즈)", "rates": "금리·신용", "reports": "증권사 보고서",
-          "history": "분기 전망 과거 기록", "links": "금리·유가 민감도", "boards": "환경판·전망판"}
+          "history": "분기 전망 과거 기록", "links": "금리·유가 민감도", "boards": "환경판·전망판", "issues": "쟁점"}
+AI_JOBS = frozenset({"issues"})   # flow.ai.enabled 를 켠 뒤에만 본다
+ISSUE_OLD_D = 3                  # 5. 공통 쟁점의 가장 최근 사건 날짜
 NEWS_LIMIT_H = 24                # 2. 출처별 가장 최근 기사
 KR_HOLIDAY_D = 14                #    국내 공시·보고서·지표 — 지난 10년 연휴 최대 간격이 11일
 # 3. 지표의 마지막 날짜. 지난 10년 최대 간격: 매일 4일(+발표 지연 3일), 매월 61일
@@ -38,13 +41,21 @@ def flow_enabled(raw: dict | None) -> bool:
     return bool(((raw or {}).get("flow") or {}).get("enabled"))
 
 
-def _job_reasons(c: sqlite3.Connection, now: float) -> list[str]:
+def ai_enabled(raw: dict | None) -> bool:
+    return bool((((raw or {}).get("flow") or {}).get("ai") or {}).get("enabled"))
+
+
+def _job_reasons(c: sqlite3.Connection, now: float, *, ai: bool = False) -> list[str]:
     first = c.execute("SELECT min(started_at) FROM runs").fetchone()[0]
     if first is None:
         return ["흐름 수집 기록 없음"]
     late = []
     for job, limit in JOB_LIMIT_H.items():
+        if job in AI_JOBS and not ai:
+            continue
         ok = c.execute("SELECT max(started_at) FROM runs WHERE job=? AND ok=1", (job,)).fetchone()[0]
+        if ok is None and job in AI_JOBS:        # 나중에 켠 작업은 처음 시도한 때부터 센다
+            first = c.execute("SELECT min(started_at) FROM runs WHERE job=?", (job,)).fetchone()[0] or now
         # 아직 한 번도 성공하지 못한 작업은 수집을 시작한 때부터 센다
         if now - (ok if ok is not None else first) > limit * 3600:
             late.append(JOB_KO[job])
@@ -122,6 +133,28 @@ def _outlook_reasons(c: sqlite3.Connection) -> list[str]:
     return out
 
 
+def _issue_reasons(st: FlowStore, now: float) -> list[str]:
+    """쟁점이 멈추거나 중요한 공시를 놓치지 않았는가."""
+    out = []
+    last = st.conn.execute("SELECT detail FROM runs WHERE job='issues' ORDER BY id DESC LIMIT 1").fetchone()
+    if last and json.loads(last["detail"] or "{}").get("capped"):
+        out.append("흐름 쟁점: 하루 AI 비용 상한에 걸림")
+    today = datetime.fromtimestamp(now, _KST).date()
+    newest = st.conn.execute("SELECT max(last_event) FROM issues WHERE layer='common'").fetchone()[0]
+    if newest and newest < (today - timedelta(days=ISSUE_OLD_D)).isoformat():
+        out.append(f"흐름 쟁점 낡음: 가장 최근 사건 {newest}")
+    # 읽고 지나간 중요 공시가 있는데 그 종목에 열린 쟁점이 없다
+    since = (today - timedelta(days=QUIET_DAYS[SYMBOL])).isoformat()
+    opened = {r["subject"] for r in load(st, SYMBOL)}
+    missed = {f["symbol"] for f in st.conn.execute(
+        "SELECT f.symbol, f.kind, f.title FROM facts f JOIN cursors c ON c.key='symbol:'||f.symbol"
+        " WHERE f.kind='disclosure' AND f.important=1 AND f.dup_of IS NULL AND f.event_date>=?"
+        " AND f.learned_at<=c.learned_at", (since,)) if must_cover(f) and f["symbol"] not in opened}
+    if missed:
+        out.append("흐름 쟁점 누락: 중요 공시가 있는데 기록이 없음 " + "·".join(sorted(missed)[:5]))
+    return out
+
+
 def health_reasons(raw: dict | None, now: float, *, db: Path | None = None) -> list[str]:
     """경보 사유(없으면 []). 설정에서 꺼져 있으면 보지 않는다."""
     if not flow_enabled(raw):
@@ -131,5 +164,5 @@ def health_reasons(raw: dict | None, now: float, *, db: Path | None = None) -> l
         return ["흐름 수집 기록 없음"]
     feeds = list(((raw or {}).get("flow") or {}).get("news_feeds") or NEWS_FEEDS)
     with FlowStore(path, readonly=True) as st:
-        return (_job_reasons(st.conn, now) + _news_reasons(st.conn, now, feeds)
+        return (_job_reasons(st.conn, now, ai=ai_enabled(raw)) + (_issue_reasons(st, now) if ai_enabled(raw) else []) + _news_reasons(st.conn, now, feeds)
                 + _series_reasons(st, now) + _outlook_reasons(st.conn))
